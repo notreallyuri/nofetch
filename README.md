@@ -57,7 +57,8 @@ return {
 In a `format`, `{label}` is the module's label, `{1:blue}` colors a value, and
 `{3:dynamic}` goes green, yellow or red by `thresholds` (default `{ 60, 80 }`).
 
-Colors: black, red, green, yellow, blue, magenta, cyan, white, gray.
+Colors: black, red, green, yellow, blue, magenta, cyan, white, gray. Anything else
+is ignored with a warning.
 
 On Nix, packages are counted from each profile's closure. That is slow the first
 time after a rebuild, then cached in `~/.cache/nofetch`.
