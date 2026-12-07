@@ -1,32 +1,7 @@
 pub fn get_gpu_info() -> (String, String) {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-
-                if !name.starts_with("card") || name.contains('-') {
-                    continue;
-                }
-
-                let base = entry.path();
-                let device = base.join("device");
-
-                let driver = device.join("driver");
-                let gpu_driver = std::fs::read_link(&driver)
-                    .ok()
-                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                    .unwrap_or_else(|| "Unknown".into());
-
-                let gpu_name =
-                    read_gpu_name_from_sysfs(&device).unwrap_or_else(|| "Unknown GPU".into());
-
-                return (gpu_name, gpu_driver);
-            }
-        }
-
-        get_gpu_lspci()
+        linux_gpu::get()
     }
 
     #[cfg(target_os = "macos")]
@@ -199,116 +174,175 @@ mod windows_gpu {
 }
 
 #[cfg(target_os = "linux")]
-fn read_gpu_name_from_sysfs(device: &std::path::Path) -> Option<String> {
-    if let Ok(label) = std::fs::read_to_string(device.join("label")) {
-        return Some(label.trim().to_string());
+mod linux_gpu {
+    use std::path::{Path, PathBuf};
+
+    /// Where pci.ids lives. Nix has no fixed path for it, so the flake bakes
+    /// one in at build time.
+    const PCI_IDS: [Option<&str>; 3] = [
+        option_env!("NOFETCH_PCI_IDS"),
+        Some("/usr/share/hwdata/pci.ids"),
+        Some("/usr/share/misc/pci.ids"),
+    ];
+
+    pub fn get() -> (String, String) {
+        let Some(device) = primary_card() else {
+            return from_lspci(None).unwrap_or_else(|| ("Unknown GPU".into(), "Unknown".into()));
+        };
+
+        let driver = std::fs::read_link(device.join("driver"))
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "Unknown".into());
+
+        (
+            name(&device).unwrap_or_else(|| "Unknown GPU".into()),
+            driver,
+        )
     }
 
-    let uevent = std::fs::read_to_string(device.join("uevent")).ok()?;
-    let mut vendor_id: Option<String> = None;
-    let mut device_id: Option<String> = None;
+    /// The card the firmware booted on, else the lowest-numbered one.
+    /// `read_dir` order is arbitrary, so taking its first entry would let a
+    /// hybrid machine report a different GPU from one boot to the next.
+    fn primary_card() -> Option<PathBuf> {
+        std::fs::read_dir("/sys/class/drm")
+            .ok()?
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let index: u32 = name.to_str()?.strip_prefix("card")?.parse().ok()?;
+                let device = entry.path().join("device");
+                let boot =
+                    std::fs::read_to_string(device.join("boot_vga")).is_ok_and(|v| v.trim() == "1");
+                Some((!boot, index, device))
+            })
+            .min()
+            .map(|(_, _, device)| device)
+    }
 
-    for line in uevent.lines() {
-        if let Some(v) = line.strip_prefix("PCI_ID=") {
-            if let Some((vendor, device)) = v.split_once(':') {
-                vendor_id = Some(vendor.to_ascii_lowercase());
-                device_id = Some(device.to_ascii_lowercase());
-            }
-            break;
+    fn name(device: &Path) -> Option<String> {
+        let uevent = std::fs::read_to_string(device.join("uevent")).ok()?;
+        let field = |key: &str| {
+            uevent
+                .lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+        };
+
+        let (vendor, id) = field("PCI_ID")?.split_once(':')?;
+        let (vendor, id) = (vendor.to_ascii_lowercase(), id.to_ascii_lowercase());
+        let slot = field("PCI_SLOT_NAME");
+
+        let found = PCI_IDS
+            .iter()
+            .flatten()
+            .find_map(|p| std::fs::read_to_string(p).ok())
+            .and_then(|ids| lookup(&ids, &vendor, &id).map(bracketed))
+            .or_else(|| from_lspci(Some(slot?)).map(|(name, _)| name));
+
+        let Some(found) = found else {
+            return Some(format!("GPU [PCI {}]", field("PCI_ID")?.to_uppercase()));
+        };
+        Some(match placement(device, &vendor, slot) {
+            Some(tag) => format!("{found} [{tag}]"),
+            None => found,
+        })
+    }
+
+    /// Integrated or discrete, where there is a reliable way to tell.
+    fn placement(device: &Path, vendor: &str, slot: Option<&str>) -> Option<&'static str> {
+        let integrated = match vendor {
+            "10de" => false,
+            // Intel's iGPU sits on the root bus; its cards are behind a bridge.
+            "8086" => slot?.starts_with("0000:00:"),
+            // amdgpu exposes a northbridge voltage (in1) on APUs only.
+            "1002" => std::fs::read_dir(device.join("hwmon"))
+                .ok()?
+                .flatten()
+                .any(|e| e.path().join("in1_input").exists()),
+            _ => return None,
+        };
+        Some(if integrated { "Integrated" } else { "Discrete" })
+    }
+
+    /// `Navi 44 [Radeon RX 9060 XT]` -> `Radeon RX 9060 XT`
+    fn bracketed(name: &str) -> String {
+        name.split_once('[')
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map_or(name, |(inner, _)| inner)
+            .to_string()
+    }
+
+    fn lookup<'a>(ids: &'a str, vendor: &str, device: &str) -> Option<&'a str> {
+        ids.lines()
+            .skip_while(|l| !l.starts_with(vendor))
+            .skip(1)
+            .take_while(|l| l.is_empty() || l.starts_with(['\t', '#']))
+            .filter_map(|l| l.strip_prefix('\t'))
+            .find_map(|l| l.strip_prefix(device))
+            .map(str::trim)
+    }
+
+    /// Name and driver of the GPU in `slot`, or of the first one listed.
+    fn from_lspci(slot: Option<&str>) -> Option<(String, String)> {
+        let mut command = std::process::Command::new("lspci");
+        command.arg("-k");
+        if let Some(slot) = slot {
+            command.args(["-s", slot]);
+        }
+        let output = command.output().ok()?;
+        parse_lspci(&String::from_utf8_lossy(&output.stdout))
+    }
+
+    fn parse_lspci(text: &str) -> Option<(String, String)> {
+        let mut lines = text.lines().skip_while(|l| {
+            !["VGA", "3D", "Display controller"]
+                .iter()
+                .any(|k| l.contains(k))
+        });
+
+        let (_, description) = lines.next()?.split_once(": ")?;
+        // The vendor can be bracketed too ("[AMD/ATI]"); the model comes last.
+        let name = description
+            .rsplit_once('[')
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map_or(description, |(inner, _)| inner);
+
+        let driver = lines
+            .take_while(|l| l.starts_with(char::is_whitespace))
+            .find_map(|l| l.trim().strip_prefix("Kernel driver in use:"))
+            .map_or("Unknown", str::trim);
+
+        Some((name.to_string(), driver.to_string()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const IDS: &str = "# comment\n\
+            1001  Other\n\t7590  Wrong vendor\n\
+            1002  AMD\n\t7550  Navi 48\n\t\t7590 0001  Subsystem\n\
+            \t7590  Navi 44 [Radeon RX 9060 XT]\n\
+            10de  NVIDIA\n\t2000  Something\n";
+
+        #[test]
+        fn pci_lookup_stays_inside_the_vendor() {
+            let name = lookup(IDS, "1002", "7590").unwrap();
+            assert_eq!(bracketed(name), "Radeon RX 9060 XT");
+            assert_eq!(lookup(IDS, "1002", "2000"), None);
+            assert_eq!(lookup(IDS, "ffff", "7590"), None);
+        }
+
+        #[test]
+        fn lspci_takes_the_model_not_the_vendor() {
+            let text = "00:00.0 Host bridge: AMD Thing\n\tKernel driver in use: nope\n\
+                2d:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 44 [Radeon RX 9060 XT] (rev c0)\n\
+                \tSubsystem: X\n\tKernel driver in use: amdgpu\n";
+            assert_eq!(
+                parse_lspci(text),
+                Some(("Radeon RX 9060 XT".into(), "amdgpu".into()))
+            );
+            assert_eq!(parse_lspci(""), None);
         }
     }
-
-    if let (Some(vid), Some(did)) = (vendor_id, device_id) {
-        if let Some(name) = lookup_pci_name(&vid, &did) {
-            return Some(format!("{} [Discrete]", clean_gpu_name(&name)));
-        }
-        return Some(format!(
-            "GPU [PCI {}:{}]",
-            vid.to_uppercase(),
-            did.to_uppercase()
-        ));
-    }
-
-    None
-}
-
-#[cfg(target_os = "linux")]
-fn get_gpu_lspci() -> (String, String) {
-    let lspci_out = std::process::Command::new("lspci")
-        .arg("-k")
-        .output()
-        .ok()
-        .and_then(|out| String::from_utf8(out.stdout).ok())
-        .unwrap_or_default();
-
-    let mut gpu = "Unknown GPU".to_string();
-    let mut gpu_driver = "Unknown".to_string();
-
-    let mut lines = lspci_out.lines().peekable();
-    while let Some(line) = lines.next() {
-        if line.contains("VGA") || line.contains("3D") {
-            gpu = line
-                .split('[')
-                .next_back()
-                .and_then(|s| s.split(']').next())
-                .unwrap_or("Unknown GPU")
-                .to_string();
-
-            while let Some(&next_line) = lines.peek() {
-                if next_line.starts_with('\t') || next_line.starts_with("  ") {
-                    if next_line.contains("Kernel driver in use:") {
-                        gpu_driver = next_line
-                            .split(':')
-                            .next_back()
-                            .unwrap_or("")
-                            .trim()
-                            .to_string();
-                    }
-                    lines.next();
-                } else {
-                    break;
-                }
-            }
-            break;
-        }
-    }
-
-    if gpu.starts_with("Radeon") {
-        gpu = format!("AMD {} [Discrete]", gpu);
-    }
-
-    (gpu, gpu_driver)
-}
-
-#[cfg(target_os = "linux")]
-fn clean_gpu_name(name: &str) -> String {
-    if let Some(start) = name.find('[')
-        && let Some(end) = name.find(']')
-    {
-        return name[start + 1..end].to_string();
-    }
-    name.to_string()
-}
-
-#[cfg(target_os = "linux")]
-fn lookup_pci_name(vendor_id: &str, device_id: &str) -> Option<String> {
-    let paths = ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids"];
-    let content = paths.iter().find_map(|p| std::fs::read_to_string(p).ok())?;
-
-    let mut in_vendor = false;
-    for line in content.lines() {
-        if line.starts_with('#') || line.is_empty() {
-            continue;
-        }
-
-        if !line.starts_with('\t') {
-            in_vendor = line.starts_with(vendor_id);
-        } else if in_vendor && line.starts_with('\t') && !line.starts_with("\t\t") {
-            let trimmed = line.trim_start_matches('\t');
-            if trimmed.starts_with(device_id) {
-                return trimmed.split_once("  ").map(|x| x.1.trim().to_string());
-            }
-        }
-    }
-    None
 }

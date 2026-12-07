@@ -1,5 +1,5 @@
 {
-  description = "nofetch — custom fastfetch wrapper with Lua art and layouts";
+  description = "nofetch — a system fetch with Lua-configured modules";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -24,7 +24,7 @@
         {
           nofetch = pkgs.rustPlatform.buildRustPackage {
             pname = "nofetch";
-            version = "0.1.0";
+            version = (lib.importTOML ./Cargo.toml).package.version;
 
             src = lib.cleanSourceWith {
               src = self;
@@ -35,17 +35,11 @@
               lockFile = ./Cargo.lock;
             };
 
-            nativeBuildInputs = [
-              pkgs.makeWrapper
-            ];
-
-            postInstall = ''
-              wrapProgram $out/bin/nofetch \
-                --suffix PATH : ${lib.makeBinPath [ pkgs.fastfetch ]}
-            '';
+            # Compiled in, to turn PCI ids into GPU names.
+            env.NOFETCH_PCI_IDS = "${pkgs.hwdata}/share/hwdata/pci.ids";
 
             meta = {
-              description = "Custom fastfetch wrapper with dynamic ASCII art and Lua logic";
+              description = "System fetch: Lua-configured modules drawn beside a terminal logo";
               mainProgram = "nofetch";
               platforms = lib.platforms.linux;
             };
@@ -68,8 +62,8 @@
               clippy
               rustfmt
               rust-analyzer
-              fastfetch
             ];
+            env.NOFETCH_PCI_IDS = "${pkgs.hwdata}/share/hwdata/pci.ids";
           };
         }
       );
