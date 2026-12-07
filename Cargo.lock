@@ -933,6 +933,7 @@ dependencies = [
  "crossterm",
  "directories",
  "image",
+ "libc",
  "mlua",
  "regex",
  "serde_json",
