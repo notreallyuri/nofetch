@@ -6,6 +6,24 @@ use std::sync::OnceLock;
 
 static TOKEN_REGEX: OnceLock<Regex> = OnceLock::new();
 
+fn token_regex() -> &'static Regex {
+    TOKEN_REGEX.get_or_init(|| Regex::new(r"\{(\w+)(?::([a-zA-Z_]+))?\}").unwrap())
+}
+
+/// Colors a format asks for that `format_output` would silently skip.
+pub fn unknown_colors(format: &str) -> Vec<&str> {
+    token_regex()
+        .captures_iter(format)
+        // Any other token is printed as it stands, so it names no color.
+        .filter(|caps| &caps[1] == "label" || caps[1].parse::<usize>().is_ok())
+        .filter_map(|caps| caps.get(2).map(|m| m.as_str()))
+        .filter(|name| {
+            !["dynamic", "auto"].contains(&name.to_lowercase().as_str())
+                && FetchColor::from_str_name(name).is_none()
+        })
+        .collect()
+}
+
 pub fn format_output(
     format: Option<&str>,
     thresholds: Option<[f64; 2]>,
@@ -15,42 +33,41 @@ pub fn format_output(
     let output = format.unwrap_or("{1}");
     let [thresh_med, thresh_max] = thresholds.unwrap_or([60.0, 80.0]);
 
-    let re = TOKEN_REGEX.get_or_init(|| Regex::new(r"\{(\w+)(?::([a-zA-Z_]+))?\}").unwrap());
+    token_regex()
+        .replace_all(output, |caps: &regex::Captures| {
+            let token = &caps[1];
 
-    re.replace_all(output, |caps: &regex::Captures| {
-        let token = &caps[1];
+            let val = if token == "label" {
+                label.to_string()
+            } else if let Ok(index) = token.parse::<usize>()
+                && index > 0
+                && index <= values.len()
+            {
+                values[index - 1].clone()
+            } else {
+                return caps[0].to_string();
+            };
 
-        let val = if token == "label" {
-            label.to_string()
-        } else if let Ok(index) = token.parse::<usize>()
-            && index > 0
-            && index <= values.len()
-        {
-            values[index - 1].clone()
-        } else {
-            return caps[0].to_string();
-        };
-
-        match caps.get(2).map(|m| m.as_str().to_lowercase()).as_deref() {
-            Some("dynamic") | Some("auto") => {
-                let num: String = val
-                    .chars()
-                    .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
-                    .collect();
-                match num.parse::<f64>() {
-                    Ok(n) if n >= thresh_max => val.red().to_string(),
-                    Ok(n) if n >= thresh_med => val.yellow().to_string(),
-                    Ok(_) => val.green().to_string(),
-                    Err(_) => val,
+            match caps.get(2).map(|m| m.as_str().to_lowercase()).as_deref() {
+                Some("dynamic") | Some("auto") => {
+                    let num: String = val
+                        .chars()
+                        .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
+                        .collect();
+                    match num.parse::<f64>() {
+                        Ok(n) if n >= thresh_max => val.red().to_string(),
+                        Ok(n) if n >= thresh_med => val.yellow().to_string(),
+                        Ok(_) => val.green().to_string(),
+                        Err(_) => val,
+                    }
                 }
+                Some(color_name) => FetchColor::from_str_name(color_name)
+                    .map(|c| c.apply(&val).to_string())
+                    .unwrap_or(val),
+                None => val,
             }
-            Some(color_name) => FetchColor::from_str_name(color_name)
-                .map(|c| c.apply(&val).to_string())
-                .unwrap_or(val),
-            None => val,
-        }
-    })
-    .to_string()
+        })
+        .to_string()
 }
 
 impl Schema {

@@ -105,6 +105,14 @@ fn main() {
         }
     };
 
+    for warning in &config.warnings {
+        eprintln!(
+            "  {} Config '{}': {warning}",
+            "󰀦".yellow(),
+            args.config.bold()
+        );
+    }
+
     let data = sys::gather_info(&config.modules);
 
     // Whether the logo was asked for by name (CLI flag or `art.name`) or merely

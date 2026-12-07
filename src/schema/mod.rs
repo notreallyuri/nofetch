@@ -62,4 +62,6 @@ impl Art {
 pub struct Schema {
     pub art: Option<Art>,
     pub modules: Vec<Module>,
+    /// Mistakes in the config that were worked around.
+    pub warnings: Vec<String>,
 }

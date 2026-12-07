@@ -1,6 +1,7 @@
 use crate::schema::{
     Art, Schema,
     color::FetchColor,
+    generate::unknown_colors,
     kind::StatKind,
     module::{
         ColorSymbol, ColorsModule, Module, SeparatorModule, StatModule, TextModule, WidthMode,
@@ -166,7 +167,19 @@ fn parse_config(chunk: &str, name: &str) -> Result<Schema, mlua::Error> {
     parse_schema_from_lua(table)
 }
 
+/// A color nofetch doesn't know is dropped with a warning: a typo should be
+/// visible, but it isn't worth refusing to draw over.
+fn parse_color(name: &str, place: &str, warnings: &mut Vec<String>) -> Option<FetchColor> {
+    let color = FetchColor::from_str_name(name);
+    if color.is_none() && !name.is_empty() {
+        warnings.push(format!("unknown color '{name}' in {place}"));
+    }
+    color
+}
+
 fn parse_schema_from_lua(table: Table) -> Result<Schema, mlua::Error> {
+    let mut warnings = Vec::new();
+
     let art = if let Ok(art_table) = table.get::<Table>("art") {
         let name: Option<String> = art_table.get("name").ok();
         let colors: Vec<FetchColor> = art_table
@@ -174,7 +187,7 @@ fn parse_schema_from_lua(table: Table) -> Result<Schema, mlua::Error> {
             .map(|t| {
                 t.sequence_values::<String>()
                     .filter_map(|v| v.ok())
-                    .filter_map(|s| FetchColor::from_str_name(&s))
+                    .filter_map(|s| parse_color(&s, "art.colors", &mut warnings))
                     .collect()
             })
             .unwrap_or_default();
@@ -194,9 +207,16 @@ fn parse_schema_from_lua(table: Table) -> Result<Schema, mlua::Error> {
     let modules_table: Table = table.get("modules")?;
     let mut modules = Vec::new();
 
-    for module_val in modules_table.sequence_values::<Table>() {
+    for (i, module_val) in modules_table.sequence_values::<Table>().enumerate() {
         let m = module_val?;
         let kind_str: String = m.get("type")?;
+
+        // Types repeat, so number the module the way Lua would.
+        let place = format!("module {} ({kind_str})", i + 1);
+        let color = m
+            .get::<String>("color")
+            .ok()
+            .and_then(|s| parse_color(&s, &place, &mut warnings));
 
         let module = match kind_str.as_str() {
             "colors" => Module::Colors(ColorsModule {
@@ -220,50 +240,52 @@ fn parse_schema_from_lua(table: Table) -> Result<Schema, mlua::Error> {
                                 _ => WidthMode::Full,
                             })
                             .unwrap_or(WidthMode::Full),
-                        color: m
-                            .get::<String>("color")
-                            .ok()
-                            .and_then(|s| FetchColor::from_str_name(&s)),
+                        color,
                     })
                 } else {
                     Module::Text(TextModule {
                         value: m.get("value").unwrap_or_default(),
-                        color: m
-                            .get::<String>("color")
-                            .ok()
-                            .and_then(|s| FetchColor::from_str_name(&s)),
+                        color,
                     })
                 }
             }
 
-            _ => Module::Stat(StatModule {
-                kind: parse_stat_kind(&kind_str).ok_or_else(|| {
-                    mlua::Error::RuntimeError(format!("Unknown module type: '{}'", kind_str))
-                })?,
-                path: m.get::<String>("path").ok().filter(|s| !s.is_empty()),
-                label: m.get::<String>("label").ok().filter(|s| !s.is_empty()),
-                icon: m.get::<String>("icon").ok().filter(|s| !s.is_empty()),
-                color: m
-                    .get::<String>("color")
-                    .ok()
-                    .and_then(|s| FetchColor::from_str_name(&s)),
-                format: m.get::<String>("format").ok().filter(|s| !s.is_empty()),
-                separator: m.get::<String>("separator").ok().filter(|s| !s.is_empty()),
-                thresholds: m.get::<Table>("thresholds").ok().and_then(|t| {
-                    let v: Vec<f64> = t.sequence_values().filter_map(|v| v.ok()).collect();
-                    if v.len() >= 2 {
-                        Some([v[0], v[1]])
-                    } else {
-                        None
-                    }
-                }),
-            }),
+            _ => {
+                let format = m.get::<String>("format").ok().filter(|s| !s.is_empty());
+                for name in format.iter().flat_map(|f| unknown_colors(f)) {
+                    warnings.push(format!("unknown color '{name}' in the format of {place}"));
+                }
+
+                Module::Stat(StatModule {
+                    kind: parse_stat_kind(&kind_str).ok_or_else(|| {
+                        mlua::Error::RuntimeError(format!("Unknown module type: '{}'", kind_str))
+                    })?,
+                    path: m.get::<String>("path").ok().filter(|s| !s.is_empty()),
+                    label: m.get::<String>("label").ok().filter(|s| !s.is_empty()),
+                    icon: m.get::<String>("icon").ok().filter(|s| !s.is_empty()),
+                    color,
+                    format,
+                    separator: m.get::<String>("separator").ok().filter(|s| !s.is_empty()),
+                    thresholds: m.get::<Table>("thresholds").ok().and_then(|t| {
+                        let v: Vec<f64> = t.sequence_values().filter_map(|v| v.ok()).collect();
+                        if v.len() >= 2 {
+                            Some([v[0], v[1]])
+                        } else {
+                            None
+                        }
+                    }),
+                })
+            }
         };
 
         modules.push(module);
     }
 
-    Ok(Schema { art, modules })
+    Ok(Schema {
+        art,
+        modules,
+        warnings,
+    })
 }
 
 fn parse_stat_kind(s: &str) -> Option<StatKind> {
@@ -311,6 +333,33 @@ mod tests {
     fn the_built_in_config_parses() {
         let schema = parse_config(DEFAULT_CONFIG, "nofetch.lua").unwrap();
         assert!(!schema.modules.is_empty());
+    }
+
+    #[test]
+    fn unknown_colors_warn_but_still_load() {
+        let schema = parse_config(
+            r#"return {
+                art = { colors = { "blue", "cyna" } },
+                modules = {
+                    { type = "os", color = "RED", format = "{label:blue} {1:dynamic} {x:y}" },
+                    { type = "cpu", color = "", format = "{label:gren} {1}" },
+                    { type = "custom", value = "hi", color = "purple" },
+                },
+            }"#,
+            "test.lua",
+        )
+        .unwrap();
+
+        assert_eq!(schema.modules.len(), 3);
+        assert_eq!(schema.art.unwrap().colors, Some(vec![FetchColor::Blue]));
+        assert_eq!(
+            schema.warnings,
+            [
+                "unknown color 'cyna' in art.colors",
+                "unknown color 'gren' in the format of module 2 (cpu)",
+                "unknown color 'purple' in module 3 (custom)",
+            ]
+        );
     }
 
     #[test]
