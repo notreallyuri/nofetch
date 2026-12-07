@@ -5,13 +5,21 @@ use std::{
 };
 use sysinfo::{CpuRefreshKind, System};
 
+mod battery;
 mod displays;
 mod gpu;
 mod packages;
+mod session;
 
 use crate::{
     schema::{kind::StatKind, module::Module},
-    sys::{displays::detect_displays, gpu::get_gpu_info, packages::detect_packages},
+    sys::{
+        battery::detect_batteries,
+        displays::detect_displays,
+        gpu::get_gpu_info,
+        packages::detect_packages,
+        session::{detect_shell, detect_terminal},
+    },
 };
 
 #[derive(Default)]
@@ -23,10 +31,18 @@ pub struct SysData {
     pub kernel: String,
     pub uptime: String,
     pub shell: String,
+    /// Name and version.
+    pub terminal: (String, String),
+    pub local_ip: Option<String>,
 
     pub mem_used_b: u64,
     pub mem_total_b: u64,
+    pub swap_used_b: u64,
+    pub swap_total_b: u64,
+    /// Used and total bytes by path. Paths with nothing mounted are left out.
     pub disks: HashMap<String, (u64, u64)>,
+    /// Charge and status of each.
+    pub batteries: Vec<(String, String)>,
 
     pub cpu: String,
     pub packages: String,
@@ -44,6 +60,10 @@ pub struct SysData {
 /// would report that reserve as used space.
 #[cfg(target_os = "linux")]
 fn disk_usage(path: &str) -> Option<(u64, u64)> {
+    if is_empty_mount_point(std::path::Path::new(path)) {
+        return None;
+    }
+
     let path = std::ffi::CString::new(path).ok()?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: `path` is NUL-terminated, and `stat` is only read once statvfs
@@ -81,6 +101,38 @@ fn disk_usage(path: &str) -> Option<(u64, u64)> {
     Some((total.saturating_sub(disk.available_space()), total))
 }
 
+/// Whether `path` looks like the place for a drive that isn't there: an empty
+/// folder on its parent's filesystem. Asking about one gets the parent's
+/// numbers, so an unplugged drive would pass for a copy of `/`.
+#[cfg(target_os = "linux")]
+fn is_empty_mount_point(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let device = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.dev()).ok();
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    device(path).is_some()
+        && device(path) == device(parent)
+        && std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// The address this machine has on its way to the internet.
+///
+/// Connecting a UDP socket sends nothing. It only makes the system pick a
+/// route, and with it the address to send from. The targets are reserved for
+/// documentation, so there is nobody there either.
+fn detect_local_ip() -> Option<String> {
+    [("0.0.0.0:0", "192.0.2.1:9"), ("[::]:0", "[2001:db8::1]:9")]
+        .into_iter()
+        .find_map(|(from, to)| {
+            let socket = std::net::UdpSocket::bind(from).ok()?;
+            socket.connect(to).ok()?;
+            let ip = socket.local_addr().ok()?.ip();
+            (!ip.is_loopback() && !ip.is_unspecified()).then(|| ip.to_string())
+        })
+}
+
 /// `AMD Ryzen 5 5600X 6-Core Processor` -> `AMD Ryzen 5 5600X`
 fn clean_cpu_brand(brand: &str) -> &str {
     let brand = brand.trim();
@@ -94,6 +146,9 @@ fn clean_cpu_brand(brand: &str) -> &str {
 pub fn gather_info(modules: &[Module]) -> SysData {
     let mut needs_cpu = false;
     let mut needs_mem = false;
+    let mut needs_shell = false;
+    let mut needs_battery = false;
+    let mut needs_ip = false;
     let mut needs_gpu = false;
     let mut needs_pkgs = false;
     let mut needs_disp = false;
@@ -103,7 +158,10 @@ pub fn gather_info(modules: &[Module]) -> SysData {
         if let Module::Stat(stat) = m {
             match stat.kind {
                 StatKind::Cpu => needs_cpu = true,
-                StatKind::Memory => needs_mem = true,
+                StatKind::Memory | StatKind::Swap => needs_mem = true,
+                StatKind::Shell => needs_shell = true,
+                StatKind::Battery => needs_battery = true,
+                StatKind::LocalIp => needs_ip = true,
                 StatKind::Gpu | StatKind::GpuDriver => needs_gpu = true,
                 StatKind::Packages => needs_pkgs = true,
                 StatKind::Display => needs_disp = true,
@@ -173,20 +231,17 @@ pub fn gather_info(modules: &[Module]) -> SysData {
             }
         });
 
-    let shell = std::env::var("SHELL")
-        .ok()
-        .and_then(|s| {
-            std::path::Path::new(&s)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|| {
-            if cfg!(target_os = "windows") {
-                "CMD/PS".to_string()
-            } else {
-                "Unknown".to_string()
-            }
-        });
+    let shell = if needs_shell {
+        detect_shell()
+    } else {
+        String::new()
+    };
+    let batteries = if needs_battery {
+        detect_batteries()
+    } else {
+        Vec::new()
+    };
+    let local_ip = needs_ip.then(detect_local_ip).flatten();
 
     let (gpu, gpu_driver, displays, packages, disks) = thread::scope(|s| {
         let gpu_t = needs_gpu.then(|| s.spawn(get_gpu_info));
@@ -238,12 +293,34 @@ pub fn gather_info(modules: &[Module]) -> SysData {
         disks,
         mem_total_b,
         mem_used_b,
+        swap_used_b: sys.used_swap(),
+        swap_total_b: sys.total_swap(),
+        batteries,
+        terminal: detect_terminal(),
+        local_ip,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::clean_cpu_brand;
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_drive_that_is_not_there_has_no_usage() {
+        assert!(disk_usage("/").is_some());
+        assert_eq!(disk_usage("/nonexistent/drive"), None);
+
+        let mount_point = std::env::temp_dir().join(format!("nofetch-disk-{}", std::process::id()));
+        std::fs::create_dir(&mount_point).unwrap();
+        let empty = disk_usage(mount_point.to_str().unwrap());
+        std::fs::write(mount_point.join("file"), "").unwrap();
+        let used = disk_usage(mount_point.to_str().unwrap());
+        std::fs::remove_dir_all(&mount_point).unwrap();
+
+        assert_eq!(empty, None);
+        assert!(used.is_some(), "a folder with files is worth asking about");
+    }
 
     #[test]
     fn core_counts_are_dropped_from_any_ryzen() {

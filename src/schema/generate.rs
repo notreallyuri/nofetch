@@ -66,12 +66,19 @@ fn pads_label(format: &str) -> bool {
 
 pub fn format_output(
     format: &str,
-    thresholds: Option<[f64; 2]>,
+    [warn, alarm]: [f64; 2],
     values: &[String],
     label: &str,
     label_width: usize,
 ) -> String {
-    let [thresh_med, thresh_max] = thresholds.unwrap_or([60.0, 80.0]);
+    // `{ 60, 80 }` is for things that fill up, `{ 50, 20 }` for ones that run out.
+    let reached = |n: f64, limit: f64| {
+        if warn <= alarm {
+            n >= limit
+        } else {
+            n <= limit
+        }
+    };
 
     token_regex()
         .replace_all(format, |caps: &regex::Captures| {
@@ -100,8 +107,8 @@ pub fn format_output(
                             .filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-')
                             .collect();
                         text = match num.parse::<f64>() {
-                            Ok(n) if n >= thresh_max => val.red().to_string(),
-                            Ok(n) if n >= thresh_med => val.yellow().to_string(),
+                            Ok(n) if reached(n, alarm) => val.red().to_string(),
+                            Ok(n) if reached(n, warn) => val.yellow().to_string(),
                             Ok(_) => val.green().to_string(),
                             Err(_) => val.to_string(),
                         };
@@ -124,7 +131,8 @@ pub fn uses_values(format: &str) -> bool {
         .any(|caps| caps[1].parse::<usize>().is_ok())
 }
 
-/// A module's values, once per line it takes up.
+/// A module's values, once per line it takes up. That is no lines at all for
+/// hardware this machine doesn't have.
 fn rows(m: &StatModule, data: &SysData) -> Vec<Vec<String>> {
     let value = match &m.kind {
         StatKind::Title => return vec![vec![data.user.clone(), data.host.clone()]],
@@ -138,9 +146,27 @@ fn rows(m: &StatModule, data: &SysData) -> Vec<Vec<String>> {
                 "/"
             };
             let target = m.path.as_deref().unwrap_or(default_path);
-            let (used, total) = data.disks.get(target).copied().unwrap_or((0, 0));
-            return vec![gib_stats(used, total)];
+            return data
+                .disks
+                .get(target)
+                .map(|(used, total)| gib_stats(*used, *total))
+                .into_iter()
+                .collect();
         }
+        StatKind::Swap if data.swap_total_b == 0 => return Vec::new(),
+        StatKind::Swap => return vec![gib_stats(data.swap_used_b, data.swap_total_b)],
+        StatKind::Battery => {
+            return data
+                .batteries
+                .iter()
+                .map(|(charge, status)| vec![charge.clone(), status.clone()])
+                .collect();
+        }
+        StatKind::Terminal => {
+            let (name, version) = &data.terminal;
+            return vec![vec![name.clone(), version.clone()]];
+        }
+        StatKind::LocalIp => return data.local_ip.iter().map(|ip| vec![ip.clone()]).collect(),
         StatKind::Custom => return vec![m.values.clone()],
         StatKind::Kernel => &data.kernel,
         StatKind::Shell => &data.shell,
@@ -319,12 +345,13 @@ fn draw_row(m: &StatModule, values: &[String], format: Option<&str>, label_width
     };
 
     let body = match format {
-        Some(format) => format_output(format, m.thresholds, values, label, label_width),
+        Some(format) => format_output(format, m.thresholds(), values, label, label_width),
         None => {
             let text = match (&m.kind, values) {
-                (StatKind::Memory | StatKind::Disk, [used, total, percent]) => {
+                (StatKind::Memory | StatKind::Swap | StatKind::Disk, [used, total, percent]) => {
                     format!("{used} / {total} ({percent})")
                 }
+                (StatKind::Battery, [charge, status]) => format!("{charge} ({status})"),
                 _ => values.first().cloned().unwrap_or_default(),
             };
             m.color.as_ref().map_or(text.clone(), |c| c.apply(&text))
@@ -354,7 +381,7 @@ mod tests {
     use super::*;
 
     fn plain(format: &str, label: &str) -> String {
-        let out = format_output(format, None, &["42%".into()], label, 7);
+        let out = format_output(format, [60.0, 80.0], &["42%".into()], label, 7);
         // Whether `colored` is on depends on which tests ran first.
         Regex::new("\x1b\\[[0-9;]*m")
             .unwrap()
@@ -372,6 +399,27 @@ mod tests {
         assert_eq!(plain("{label:2}|", "Kernel"), "Kernel|");
         // Not tokens, so not touched.
         assert_eq!(plain("{x:pad} {9:blue}", "OS"), "{x:pad} {9:blue}");
+    }
+
+    #[test]
+    fn thresholds_can_count_down() {
+        colored::control::set_override(true);
+        let color = |thresholds, value: &str| {
+            let out = format_output("{1:dynamic}", thresholds, &[value.into()], "", 0);
+            out[..5].to_string()
+        };
+        let (green, yellow, red) = ("\x1b[32m", "\x1b[33m", "\x1b[31m");
+
+        for (value, up, down) in [
+            ("10%", green, red),
+            ("20%", green, red),
+            ("50%", green, yellow),
+            ("60%", yellow, green),
+            ("90%", red, green),
+        ] {
+            assert_eq!(color([60.0, 80.0], value), up, "{value} filling up");
+            assert_eq!(color([50.0, 20.0], value), down, "{value} running out");
+        }
     }
 
     #[test]

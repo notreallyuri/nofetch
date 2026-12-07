@@ -69,14 +69,20 @@ return {
 | --- | --- |
 | `title` | `{1}` user, `{2}` host |
 | `os` | `{1}` name, `{2}` kernel |
-| `memory`, `disk` | `{1}` used, `{2}` total, `{3}` percent |
-| `kernel` `uptime` `os_age` `packages` `shell` `wm` `cpu` `gpu` `gpu_driver` | `{1}` |
+| `memory`, `swap`, `disk` | `{1}` used, `{2}` total, `{3}` percent |
+| `battery` | `{1}` charge, `{2}` status, one line per battery |
+| `terminal` | `{1}` name, `{2}` version if it gives one |
+| `kernel` `uptime` `os_age` `packages` `shell` `wm` `cpu` `gpu` `gpu_driver` `local_ip` | `{1}` |
 | `display` | `{1}`, one line per monitor |
 | `custom` | whatever `value` gives, see below. Without a `label`, `icon` or `format` it is literal text, or with `fill`, a separator whose `{}` is filled (`width = "full"`, `"fit"` or `"label"`) |
 | `colors` | no `format`: `symbol` is `circle`, `square`, `small_square` or any string |
 
 In a `format`, `{label}` is the module's label, `{1:blue}` colors a value, and
-`{3:dynamic}` goes green, yellow or red by `thresholds` (default `{ 60, 80 }`).
+`{3:dynamic}` goes green, yellow or red by `thresholds` (default `{ 60, 80 }`). Put the
+higher one first for something that runs out, as `battery` does with `{ 50, 20 }`.
+
+A row is hidden when there is nothing behind it: no swap, no battery, no network, or a
+`disk` whose `path` is missing or is an empty mount point.
 
 
 ### Aligning labels

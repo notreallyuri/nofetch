@@ -23,6 +23,7 @@ return {
 		{ type = "uptime", label = "Uptime", separator = "", format = "│ {label:cyan:pad} │ {1}" },
 		{ type = "packages", label = "Packs", separator = "", format = "│ {label:cyan:pad} │ {1}" },
 		{ type = "shell", label = "Shell", separator = "", format = "│ {label:cyan:pad} │ {1}" },
+		{ type = "terminal", label = "Term", separator = "", format = "│ {label:cyan:pad} │ {1}" },
 		{ type = "wm", label = "WM", separator = "", format = "│ {label:cyan:pad} │ {1}" },
 
 		-- Hardware Information
@@ -39,6 +40,10 @@ return {
 			format = "│ {label:magenta:pad} │ {1} / {2} ({3:dynamic})",
 			thresholds = { 60, 80 }, -- Turns yellow at 60%, red at 80%
 		},
+
+		-- Hidden on machines without swap or a battery.
+		{ type = "swap", label = "Swap", separator = "", format = "│ {label:magenta:pad} │ {1} / {2} ({3:dynamic})" },
+		{ type = "battery", label = "Bat", separator = "", format = "│ {label:magenta:pad} │ {1:dynamic} ({2})" },
 
 		-- Disk usage. You can add multiple disks by specifying the `path`.
 		{

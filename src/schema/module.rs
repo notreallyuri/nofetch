@@ -34,6 +34,14 @@ pub struct StatModule {
 }
 
 impl StatModule {
+    /// When `{1:dynamic}` turns yellow, then red.
+    pub fn thresholds(&self) -> [f64; 2] {
+        self.thresholds.unwrap_or(match self.kind {
+            StatKind::Battery => [50.0, 20.0],
+            _ => [60.0, 80.0],
+        })
+    }
+
     pub fn display_label(&self) -> &str {
         self.label
             .as_deref()

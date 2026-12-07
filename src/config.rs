@@ -438,6 +438,10 @@ fn parse_stat_kind(s: &str) -> Option<StatKind> {
         "gpu_driver" => Some(StatKind::GpuDriver),
         "disk" => Some(StatKind::Disk),
         "shell" => Some(StatKind::Shell),
+        "terminal" => Some(StatKind::Terminal),
+        "swap" => Some(StatKind::Swap),
+        "battery" => Some(StatKind::Battery),
+        "local_ip" => Some(StatKind::LocalIp),
         "custom" => Some(StatKind::Custom),
         _ => None,
     }
@@ -606,6 +610,16 @@ mod tests {
         );
         assert_eq!(warnings, [""; 0]);
         assert_eq!(lines, ["GPU|GPU|Radeon", "Display:  two"]);
+    }
+
+    #[test]
+    fn hardware_that_is_not_there_is_hidden() {
+        let (lines, warnings) = drawn(
+            r#"{ type = "swap" }, { type = "battery" }, { type = "local_ip" },
+               { type = "disk", path = "/nonexistent" }, { type = "gpu" }"#,
+        );
+        assert_eq!(warnings, [""; 0]);
+        assert_eq!(lines, ["GPU:  AMD Radeon"]);
     }
 
     #[test]
