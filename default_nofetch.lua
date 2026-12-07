@@ -5,7 +5,8 @@ return {
 	art = {
 		-- Leave empty to auto-detect your OS logo, or specify a name like "arch", "windows", etc.
 		-- name = "arch",
-		-- Override default logo colors (optional)
+		-- Override default logo colors (optional). $1 in an ASCII logo is the first
+		-- color, $2 the second, and so on; a logo without markers is split in bands.
 		-- colors = { "cyan", "blue" },
 	},
 	modules = {

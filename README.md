@@ -24,6 +24,22 @@ nofetch -A               # draw a GIF as a still
 
 `nofetch --help` covers the file layout and which terminals animate GIFs.
 
+## Logos
+
+ASCII logos go in `~/.config/nothings/arts/` and use fastfetch's color markers,
+so [its logo files](https://github.com/fastfetch-cli/fastfetch/tree/dev/src/logo/ascii)
+work as they are:
+
+```
+$1▜███▙       $2▜███▙  ▟███▛
+ $1▜███▙       $2▜███▙▟███▛
+```
+
+`$1` to `$9` switch to that entry of `art.colors`, or of the built-in palette for
+your OS, until the next marker. A palette shorter than the logo asks for repeats.
+`$$` is a literal dollar. A logo without markers gets the palette in horizontal
+bands, and `--color` paints either kind in one color.
+
 ## Configuration
 
 The first run writes a commented
