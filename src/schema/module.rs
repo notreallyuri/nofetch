@@ -11,13 +11,24 @@ pub enum WidthMode {
 }
 
 #[derive(Debug)]
+pub enum Format {
+    Text(String),
+    /// Called with the row's values, and returns the text to use.
+    Function(mlua::Function),
+}
+
+#[derive(Debug)]
 pub struct StatModule {
     pub kind: StatKind,
+    /// What to call this module in a warning.
+    pub place: String,
+    /// The values of a custom module. Other kinds get theirs from the system.
+    pub values: Vec<String>,
     pub path: Option<String>,
     pub label: Option<String>,
     pub icon: Option<String>,
     pub color: Option<FetchColor>,
-    pub format: Option<String>,
+    pub format: Option<Format>,
     pub separator: Option<String>,
     pub thresholds: Option<[f64; 2]>,
 }

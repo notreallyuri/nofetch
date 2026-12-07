@@ -14,6 +14,7 @@ use crate::{
     sys::{displays::detect_displays, gpu::get_gpu_info, packages::detect_packages},
 };
 
+#[derive(Default)]
 pub struct SysData {
     pub user: String,
     pub host: String,

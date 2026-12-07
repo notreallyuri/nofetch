@@ -6,6 +6,7 @@ use config::ConfigError;
 use schema::color::FetchColor;
 
 pub mod config;
+pub mod lua;
 pub mod render;
 pub mod schema;
 pub mod sys;
@@ -112,14 +113,6 @@ fn main() {
         }
     };
 
-    for warning in &config.warnings {
-        eprintln!(
-            "  {} Config '{}': {warning}",
-            "󰀦".yellow(),
-            args.config.bold()
-        );
-    }
-
     let data = sys::gather_info(&config.modules);
 
     // Whether the logo was asked for by name (CLI flag or `art.name`) or merely
@@ -146,7 +139,15 @@ fn main() {
         }
     };
 
-    let info_lines = config.generate(&data);
+    let (info_lines, warnings) = config.generate(&data);
+
+    for warning in config.warnings.iter().chain(&warnings) {
+        eprintln!(
+            "  {} Config '{}': {warning}",
+            "󰀦".yellow(),
+            args.config.bold()
+        );
+    }
 
     let art_path = config::get_art_path(&art_name);
 

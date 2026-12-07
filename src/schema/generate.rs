@@ -2,9 +2,9 @@ use super::{
     Schema,
     color::FetchColor,
     kind::StatKind,
-    module::{Module, WidthMode},
+    module::{Format, Module, SeparatorModule, StatModule, WidthMode},
 };
-use crate::{render::visible_width, sys::SysData};
+use crate::{lua, render::visible_width, sys::SysData};
 use colored::Colorize;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -65,17 +65,16 @@ fn pads_label(format: &str) -> bool {
 }
 
 pub fn format_output(
-    format: Option<&str>,
+    format: &str,
     thresholds: Option<[f64; 2]>,
     values: &[String],
     label: &str,
     label_width: usize,
 ) -> String {
-    let output = format.unwrap_or("{1}");
     let [thresh_med, thresh_max] = thresholds.unwrap_or([60.0, 80.0]);
 
     token_regex()
-        .replace_all(output, |caps: &regex::Captures| {
+        .replace_all(format, |caps: &regex::Captures| {
             let token = &caps[1];
 
             let val = if token == "label" {
@@ -118,27 +117,80 @@ pub fn format_output(
         .to_string()
 }
 
+/// Whether a format shows any of the row's values.
+pub fn uses_values(format: &str) -> bool {
+    token_regex()
+        .captures_iter(format)
+        .any(|caps| caps[1].parse::<usize>().is_ok())
+}
+
+/// A module's values, once per line it takes up.
+fn rows(m: &StatModule, data: &SysData) -> Vec<Vec<String>> {
+    let value = match &m.kind {
+        StatKind::Title => return vec![vec![data.user.clone(), data.host.clone()]],
+        StatKind::Os => return vec![vec![data.os.clone(), data.kernel.clone()]],
+        StatKind::Display => return data.displays.iter().map(|d| vec![d.clone()]).collect(),
+        StatKind::Memory => return vec![gib_stats(data.mem_used_b, data.mem_total_b)],
+        StatKind::Disk => {
+            let default_path = if cfg!(target_os = "windows") {
+                "C:\\"
+            } else {
+                "/"
+            };
+            let target = m.path.as_deref().unwrap_or(default_path);
+            let (used, total) = data.disks.get(target).copied().unwrap_or((0, 0));
+            return vec![gib_stats(used, total)];
+        }
+        StatKind::Custom => return vec![m.values.clone()],
+        StatKind::Kernel => &data.kernel,
+        StatKind::Shell => &data.shell,
+        StatKind::Uptime => &data.uptime,
+        StatKind::Cpu => &data.cpu,
+        StatKind::Gpu => &data.gpu,
+        StatKind::GpuDriver => &data.gpu_driver,
+        StatKind::Packages => &data.packages,
+        StatKind::Wm => &data.wm,
+        StatKind::OsAge => &data.os_age,
+    };
+    vec![vec![value.clone()]]
+}
+
 impl Schema {
-    pub fn generate(&self, data: &SysData) -> Vec<String> {
-        enum PreRendered<'a> {
+    /// The text of a row's format, if it has one. `Err` hides the row, with a
+    /// reason unless the function asked for that by returning nil.
+    fn resolve_format(
+        &self,
+        m: &StatModule,
+        values: &[String],
+    ) -> Result<Option<String>, Option<String>> {
+        let function = match &m.format {
+            None => return Ok(None),
+            Some(Format::Text(text)) => return Ok(Some(text.clone())),
+            Some(Format::Function(function)) => function,
+        };
+
+        let call = || {
+            let argument = self.lua.create_sequence_from(values.iter().cloned())?;
+            argument.set("label", m.display_label())?;
+            function.call::<mlua::Value>(argument)
+        };
+        match call() {
+            Ok(mlua::Value::Nil) => Err(None),
+            Ok(value) => lua::to_text(&value).map(Some).map_err(Some),
+            Err(e) => Err(Some(lua::message(&e))),
+        }
+    }
+
+    /// The info column, and anything that went wrong in the config's functions.
+    pub fn generate(&self, data: &SysData) -> (Vec<String>, Vec<String>) {
+        enum Item<'a> {
             Line(String),
-            Separator(&'a super::module::SeparatorModule),
+            Row(&'a StatModule, Vec<String>, Option<String>),
+            Separator(&'a SeparatorModule),
         }
 
-        let mut pre_render: Vec<PreRendered> = Vec::new();
-        let mut max_width: usize = 0;
-
-        let label_width = self
-            .modules
-            .iter()
-            .filter_map(|module| match module {
-                Module::Stat(m) if m.format.as_deref().is_some_and(pads_label) => {
-                    Some(visible_width(m.display_label()))
-                }
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
+        let mut warnings = Vec::new();
+        let mut items = Vec::new();
 
         for module in &self.modules {
             match module {
@@ -154,133 +206,84 @@ impl Schema {
                         c.cyan(),
                         c.white(),
                     ];
-                    let text = format!(
+                    items.push(Item::Line(format!(
                         "  {}",
                         blocks
                             .iter()
                             .map(|b| b.to_string())
                             .collect::<Vec<_>>()
                             .join(spacer)
-                    );
-                    max_width = max_width.max(visible_width(&text));
-                    pre_render.push(PreRendered::Line(text));
+                    )));
                 }
 
-                Module::Separator(m) => {
-                    pre_render.push(PreRendered::Separator(m));
-                }
+                Module::Separator(m) => items.push(Item::Separator(m)),
 
-                Module::Text(m) => {
-                    let text = match &m.color {
-                        Some(c) => c.apply(&m.value),
-                        None => m.value.clone(),
-                    };
-                    max_width = max_width.max(visible_width(&text));
-                    pre_render.push(PreRendered::Line(text));
-                }
+                Module::Text(m) => items.extend(m.value.split('\n').map(|line| {
+                    Item::Line(match &m.color {
+                        Some(c) => c.apply(line),
+                        None => line.to_string(),
+                    })
+                })),
 
                 Module::Stat(m) => {
-                    let display_label = m.display_label();
-                    let icon = m.icon.as_deref().unwrap_or(" ");
-                    let value_color = m.color.as_ref();
-
-                    let label_in_format = m.format.as_deref().is_some_and(|f| f.contains("{label"));
-
-                    let plain_label = if label_in_format || display_label.is_empty() {
-                        if icon.trim().is_empty() {
-                            "".bold()
-                        } else {
-                            format!("{} ", icon).bold()
-                        }
-                    } else {
-                        let sep = m.separator.as_deref().unwrap_or(":");
-                        format!("{} {}{} ", icon, display_label, sep).bold()
-                    };
-
-                    let mut push_line = |stats: Vec<String>, default_fmt: Option<String>| {
-                        let body = if let Some(fmt) = default_fmt {
-                            match value_color {
-                                Some(c) => c.apply(&fmt),
-                                None => fmt,
+                    for values in rows(m, data) {
+                        match self.resolve_format(m, &values) {
+                            Ok(format) => {
+                                // Text formats were checked when they were loaded.
+                                if matches!(m.format, Some(Format::Function(_))) {
+                                    for name in format.iter().flat_map(|f| unknown_specs(f)) {
+                                        warnings.push(format!(
+                                            "unknown '{name}' in the format of {}",
+                                            m.place
+                                        ));
+                                    }
+                                }
+                                items.push(Item::Row(m, values, format));
                             }
-                        } else {
-                            format_output(
-                                m.format.as_deref(),
-                                m.thresholds,
-                                &stats,
-                                display_label,
-                                label_width,
-                            )
-                        };
-                        let text = format!("  {} {}", plain_label, body);
-                        max_width = max_width.max(visible_width(&text));
-                        pre_render.push(PreRendered::Line(text));
-                    };
-
-                    match &m.kind {
-                        StatKind::Title => {
-                            push_line(vec![data.user.clone(), data.host.clone()], None);
-                        }
-                        StatKind::Os => {
-                            push_line(vec![data.os.clone(), data.kernel.clone()], None);
-                        }
-                        StatKind::Display => {
-                            for monitor in &data.displays {
-                                push_line(vec![monitor.clone()], None);
+                            Err(Some(reason)) => {
+                                warnings.push(format!("format of {}: {reason}", m.place));
                             }
-                        }
-                        StatKind::Memory => {
-                            let (used, total, perc) = gib_stats(data.mem_used_b, data.mem_total_b);
-                            let stats = vec![used, total, perc];
-                            let default_fmt = m
-                                .format
-                                .is_none()
-                                .then(|| format!("{} / {} ({})", stats[0], stats[1], stats[2]));
-                            push_line(stats, default_fmt);
-                        }
-                        StatKind::Disk => {
-                            let default_path = if cfg!(target_os = "windows") {
-                                "C:\\"
-                            } else {
-                                "/"
-                            };
-                            let target = m.path.as_deref().unwrap_or(default_path);
-
-                            let (used, total) = data.disks.get(target).copied().unwrap_or((0, 0));
-
-                            let (used_str, total_str, perc_str) = gib_stats(used, total);
-                            let stats = vec![used_str, total_str, perc_str];
-                            let default_fmt = m
-                                .format
-                                .is_none()
-                                .then(|| format!("{} / {} ({})", stats[0], stats[1], stats[2]));
-                            push_line(stats, default_fmt);
-                        }
-                        kind => {
-                            let stat: &str = match kind {
-                                StatKind::Kernel => &data.kernel,
-                                StatKind::Shell => &data.shell,
-                                StatKind::Uptime => &data.uptime,
-                                StatKind::Cpu => &data.cpu,
-                                StatKind::Gpu => &data.gpu,
-                                StatKind::GpuDriver => &data.gpu_driver,
-                                StatKind::Packages => &data.packages,
-                                StatKind::Wm => &data.wm,
-                                StatKind::OsAge => &data.os_age,
-                                _ => "",
-                            };
-                            push_line(vec![stat.to_string()], None);
+                            Err(None) => {}
                         }
                     }
                 }
             }
         }
 
-        pre_render
+        // Rows need the label column, and separators the widest row, so each is
+        // drawn once everything before it is known.
+        let label_width = items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Row(m, _, Some(format)) if pads_label(format) => {
+                    Some(visible_width(m.display_label()))
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+
+        for item in &mut items {
+            if let Item::Row(m, values, format) = item {
+                *item = Item::Line(draw_row(m, values, format.as_deref(), label_width));
+            }
+        }
+
+        let max_width = items
+            .iter()
+            .map(|item| match item {
+                Item::Line(text) => visible_width(text),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0);
+
+        let lines = items
             .into_iter()
             .map(|item| match item {
-                PreRendered::Line(text) => text,
-                PreRendered::Separator(m) => {
+                Item::Line(text) => text,
+                Item::Row(..) => unreachable!("rows were drawn above"),
+                Item::Separator(m) => {
                     let template = m.value.as_deref().unwrap_or("{}");
                     let caps_width = visible_width(&template.replace("{}", ""));
                     let fill_width = match m.width {
@@ -294,22 +297,56 @@ impl Schema {
                     m.color.as_ref().map_or(text.clone(), |c| c.apply(&text))
                 }
             })
-            .collect()
+            .collect();
+
+        (lines, warnings)
     }
 }
 
-fn gib_stats(used_b: u64, total_b: u64) -> (String, String, String) {
+fn draw_row(m: &StatModule, values: &[String], format: Option<&str>, label_width: usize) -> String {
+    let label = m.display_label();
+    let icon = m.icon.as_deref().unwrap_or(" ");
+
+    let prefix = if label.is_empty() || format.is_some_and(|f| f.contains("{label")) {
+        if icon.trim().is_empty() {
+            "".bold()
+        } else {
+            format!("{} ", icon).bold()
+        }
+    } else {
+        let sep = m.separator.as_deref().unwrap_or(":");
+        format!("{} {}{} ", icon, label, sep).bold()
+    };
+
+    let body = match format {
+        Some(format) => format_output(format, m.thresholds, values, label, label_width),
+        None => {
+            let text = match (&m.kind, values) {
+                (StatKind::Memory | StatKind::Disk, [used, total, percent]) => {
+                    format!("{used} / {total} ({percent})")
+                }
+                _ => values.first().cloned().unwrap_or_default(),
+            };
+            m.color.as_ref().map_or(text.clone(), |c| c.apply(&text))
+        }
+    };
+
+    // A row is one line, whatever a command printed.
+    format!("  {} {}", prefix, body).replace('\n', " ")
+}
+
+fn gib_stats(used_b: u64, total_b: u64) -> Vec<String> {
     let gib = |b: u64| b as f64 / (1024.0 * 1024.0 * 1024.0);
     let perc = if total_b > 0 {
         (used_b as f64 / total_b as f64) * 100.0
     } else {
         0.0
     };
-    (
+    vec![
         format!("{:.2} GiB", gib(used_b)),
         format!("{:.2} GiB", gib(total_b)),
         format!("{:.0}%", perc),
-    )
+    ]
 }
 
 #[cfg(test)]
@@ -317,7 +354,7 @@ mod tests {
     use super::*;
 
     fn plain(format: &str, label: &str) -> String {
-        let out = format_output(Some(format), None, &["42%".into()], label, 7);
+        let out = format_output(format, None, &["42%".into()], label, 7);
         // Whether `colored` is on depends on which tests ran first.
         Regex::new("\x1b\\[[0-9;]*m")
             .unwrap()

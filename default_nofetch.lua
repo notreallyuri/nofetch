@@ -63,6 +63,10 @@ return {
 
 		{ type = "os_age", label = "Age", separator = "", format = "│ {label:gray:pad} │ {1}" },
 
+		-- Your own row, from a command. It is hidden if the command prints nothing.
+		-- { type = "custom", label = "Song", format = "│ {label:yellow:pad} │ {1}",
+		--   value = sh("playerctl metadata title") },
+
 		-- Bottom border
 		{ type = "custom", fill = "─", width = "label", value = "   └─{}─┘" },
 

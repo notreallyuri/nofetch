@@ -69,7 +69,7 @@ return {
 | `memory`, `disk` | `{1}` used, `{2}` total, `{3}` percent |
 | `kernel` `uptime` `os_age` `packages` `shell` `wm` `cpu` `gpu` `gpu_driver` | `{1}` |
 | `display` | `{1}`, one line per monitor |
-| `custom` | no `format`: `value` is literal text, or with `fill`, a separator whose `{}` is filled (`width = "full"`, `"fit"` or `"label"`) |
+| `custom` | whatever `value` gives, see below. Without a `label`, `icon` or `format` it is literal text, or with `fill`, a separator whose `{}` is filled (`width = "full"`, `"fit"` or `"label"`) |
 | `colors` | no `format`: `symbol` is `circle`, `square`, `small_square` or any string |
 
 In a `format`, `{label}` is the module's label, `{1:blue}` colors a value, and
@@ -97,6 +97,40 @@ return {
 	},
 }
 ```
+
+### Your own rows
+
+Give a `custom` module a `label`, `icon` or `format` and it is a row like any other.
+Its `value` is text or a function, and a function can return several values:
+
+```lua
+local cringe = require("cringe") -- cringe.lua, beside the config
+
+{ type = "custom", label = "Song", value = sh("playerctl metadata title") },
+{ type = "custom", label = "Load", format = "{1} ({2})", value = function()
+	local f = assert(io.open("/proc/loadavg"))
+	local one, five = f:read("n", "n")
+	f:close()
+	return one, five
+end },
+{ type = "custom", value = cringe.random_text },
+```
+
+`format` can be a function too, on any module. It gets the values as `v[1]`, `v[2]`,
+… and the label as `v.label`, and returns a format, so `{label:pad}` still works:
+
+```lua
+{ type = "gpu", format = function(v)
+	return "│ {label:red:pad} │ " .. v[1]:gsub("AMD ", "")
+end },
+```
+
+Returning `nil` from either hides the row. So does a row whose `value` is missing. An
+error hides it with a warning, and everything else still draws.
+
+`sh(command, { timeout = 500 })` runs a shell command and returns its output. If it
+fails, prints nothing or takes longer than `timeout` milliseconds, it returns `nil`
+and the reason. Commands run one after another, so each adds to the time nofetch takes.
 
 Colors: black, red, green, yellow, blue, magenta, cyan, white, gray. Anything else
 is ignored with a warning.

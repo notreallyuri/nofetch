@@ -14,6 +14,8 @@ pub enum StatKind {
     GpuDriver,
     Disk,
     Shell,
+    /// Whatever the config says it is.
+    Custom,
 }
 
 impl StatKind {
@@ -31,7 +33,7 @@ impl StatKind {
             StatKind::OsAge => "OS Age",
             StatKind::GpuDriver => "GPU Driver",
             StatKind::Shell => "Shell",
-            StatKind::Title | StatKind::Disk => "",
+            StatKind::Title | StatKind::Disk | StatKind::Custom => "",
         }
     }
 }

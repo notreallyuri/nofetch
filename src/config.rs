@@ -1,14 +1,16 @@
+use crate::lua;
 use crate::schema::{
     Art, Schema,
     color::FetchColor,
-    generate::unknown_specs,
+    generate::{unknown_specs, uses_values},
     kind::StatKind,
     module::{
-        ColorSymbol, ColorsModule, Module, SeparatorModule, StatModule, TextModule, WidthMode,
+        ColorSymbol, ColorsModule, Format, Module, SeparatorModule, StatModule, TextModule,
+        WidthMode,
     },
 };
 use colored::Colorize;
-use mlua::{Lua, Table};
+use mlua::{Lua, Table, Value};
 use regex::Regex;
 use std::{
     fs,
@@ -210,16 +212,41 @@ pub fn load_config(config_name: &str) -> Result<Schema, ConfigError> {
     let chunk = fs::read_to_string(&path)
         .map_err(|e| ConfigError::Invalid(format!("could not read {}: {e}", path.display())))?;
 
-    parse_config(&chunk, &format!("{config_name}.lua"))
+    parse_config(&chunk, &format!("{config_name}.lua"), &config_dir)
         .map_err(|e| ConfigError::Invalid(e.to_string()))
 }
 
-/// `name` is what Lua calls the chunk in its error messages.
-fn parse_config(chunk: &str, name: &str) -> Result<Schema, mlua::Error> {
-    let lua = Lua::new();
+/// `name` is what Lua calls the chunk in its error messages, and `dir` is where
+/// it can `require` other files from.
+fn parse_config(chunk: &str, name: &str, dir: &Path) -> Result<Schema, mlua::Error> {
+    let lua = lua::new(dir)?;
     // The `@` tells Lua this is a file name rather than source text.
     let table: Table = lua.load(chunk).set_name(format!("@{name}")).eval()?;
-    parse_schema_from_lua(table)
+    parse_schema_from_lua(lua, table)
+}
+
+/// The values of a custom module: none if it doesn't set any, and `None` if its
+/// function returned nil to say there is nothing to show.
+fn custom_values(m: &Table) -> Result<Option<Vec<String>>, String> {
+    let values = match m.get::<Value>("value").map_err(|e| lua::message(&e))? {
+        Value::Nil => return Ok(Some(Vec::new())),
+        Value::Function(f) => f
+            .call::<mlua::MultiValue>(())
+            .map_err(|e| lua::message(&e))?,
+        value => mlua::MultiValue::from_iter([value]),
+    };
+    if values.front().is_none_or(Value::is_nil) {
+        return Ok(None);
+    }
+    values
+        .iter()
+        .map(|v| match v {
+            // Only the first decides whether there is a row.
+            Value::Nil => Ok(String::new()),
+            v => lua::to_text(v),
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 /// A color nofetch doesn't know is dropped with a warning: a typo should be
@@ -232,7 +259,7 @@ fn parse_color(name: &str, place: &str, warnings: &mut Vec<String>) -> Option<Fe
     color
 }
 
-fn parse_schema_from_lua(table: Table) -> Result<Schema, mlua::Error> {
+fn parse_schema_from_lua(lua: Lua, table: Table) -> Result<Schema, mlua::Error> {
     let mut warnings = Vec::new();
 
     let art = if let Ok(art_table) = table.get::<Table>("art") {
@@ -273,6 +300,26 @@ fn parse_schema_from_lua(table: Table) -> Result<Schema, mlua::Error> {
             .ok()
             .and_then(|s| parse_color(&s, &place, &mut warnings));
 
+        let values = if kind_str == "custom" {
+            match custom_values(&m) {
+                Ok(Some(values)) => values,
+                Ok(None) => continue,
+                Err(reason) => {
+                    warnings.push(format!("value of {place}: {reason}"));
+                    continue;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+
+        let text = |key: &str| m.get::<String>(key).ok().filter(|s| !s.is_empty());
+
+        // With none of these a custom module is bare text, not a row.
+        let is_row = ["label", "icon", "format"]
+            .iter()
+            .any(|key| m.contains_key(*key).unwrap_or(false));
+
         let module = match kind_str.as_str() {
             "colors" => Module::Colors(ColorsModule {
                 symbol: m
@@ -282,46 +329,76 @@ fn parse_schema_from_lua(table: Table) -> Result<Schema, mlua::Error> {
                     .unwrap_or(ColorSymbol::Square),
             }),
 
-            "custom" => {
-                if let Ok(fill) = m.get::<String>("fill") {
-                    Module::Separator(SeparatorModule {
-                        fill,
-                        value: m.get("value").ok(),
-                        width: m
-                            .get::<String>("width")
-                            .ok()
-                            .map(|s| match s.as_str() {
-                                "fit" => WidthMode::Fit,
-                                "label" => WidthMode::Label,
-                                _ => WidthMode::Full,
-                            })
-                            .unwrap_or(WidthMode::Full),
-                        color,
+            "custom" if m.get::<String>("fill").is_ok() => Module::Separator(SeparatorModule {
+                fill: m.get("fill")?,
+                value: values.into_iter().next(),
+                width: m
+                    .get::<String>("width")
+                    .ok()
+                    .map(|s| match s.as_str() {
+                        "fit" => WidthMode::Fit,
+                        "label" => WidthMode::Label,
+                        _ => WidthMode::Full,
                     })
-                } else {
-                    Module::Text(TextModule {
-                        value: m.get("value").unwrap_or_default(),
-                        color,
-                    })
-                }
-            }
+                    .unwrap_or(WidthMode::Full),
+                color,
+            }),
+
+            "custom" if !is_row => Module::Text(TextModule {
+                value: values.into_iter().next().unwrap_or_default(),
+                color,
+            }),
 
             _ => {
-                let format = m.get::<String>("format").ok().filter(|s| !s.is_empty());
-                for name in format.iter().flat_map(|f| unknown_specs(f)) {
-                    warnings.push(format!("unknown '{name}' in the format of {place}"));
+                let kind = parse_stat_kind(&kind_str).ok_or_else(|| {
+                    mlua::Error::RuntimeError(format!("Unknown module type: '{}'", kind_str))
+                })?;
+
+                let format = match m.get::<Value>("format")? {
+                    Value::Nil => None,
+                    Value::Function(f) => Some(Format::Function(f)),
+                    value => match lua::to_text(&value) {
+                        Ok(text) => Some(text).filter(|s| !s.is_empty()).map(Format::Text),
+                        Err(reason) => {
+                            warnings.push(format!("format of {place}: {reason}"));
+                            None
+                        }
+                    },
+                };
+                if let Some(Format::Text(format)) = &format {
+                    for name in unknown_specs(format) {
+                        warnings.push(format!("unknown '{name}' in the format of {place}"));
+                    }
+                }
+
+                if kind == StatKind::Custom {
+                    // `value = sh("...")` is nil when the command had nothing to
+                    // say, and Lua can't tell that from no value at all. Hide
+                    // the row if it would have shown one.
+                    let wants_value = match &format {
+                        None => true,
+                        Some(Format::Text(format)) => uses_values(format),
+                        Some(Format::Function(_)) => false,
+                    };
+                    if values.is_empty() && wants_value {
+                        continue;
+                    }
+                } else if m.contains_key("value")? {
+                    warnings.push(format!(
+                        "{place} ignores 'value'; use a format function to change what it shows"
+                    ));
                 }
 
                 Module::Stat(StatModule {
-                    kind: parse_stat_kind(&kind_str).ok_or_else(|| {
-                        mlua::Error::RuntimeError(format!("Unknown module type: '{}'", kind_str))
-                    })?,
-                    path: m.get::<String>("path").ok().filter(|s| !s.is_empty()),
-                    label: m.get::<String>("label").ok().filter(|s| !s.is_empty()),
-                    icon: m.get::<String>("icon").ok().filter(|s| !s.is_empty()),
+                    kind,
+                    place,
+                    values,
+                    path: text("path"),
+                    label: text("label"),
+                    icon: text("icon"),
                     color,
                     format,
-                    separator: m.get::<String>("separator").ok().filter(|s| !s.is_empty()),
+                    separator: text("separator"),
                     thresholds: m.get::<Table>("thresholds").ok().and_then(|t| {
                         let v: Vec<f64> = t.sequence_values().filter_map(|v| v.ok()).collect();
                         if v.len() >= 2 {
@@ -341,6 +418,7 @@ fn parse_schema_from_lua(table: Table) -> Result<Schema, mlua::Error> {
         art,
         modules,
         warnings,
+        lua,
     })
 }
 
@@ -360,6 +438,7 @@ fn parse_stat_kind(s: &str) -> Option<StatKind> {
         "gpu_driver" => Some(StatKind::GpuDriver),
         "disk" => Some(StatKind::Disk),
         "shell" => Some(StatKind::Shell),
+        "custom" => Some(StatKind::Custom),
         _ => None,
     }
 }
@@ -387,7 +466,7 @@ mod tests {
 
     #[test]
     fn the_built_in_config_parses() {
-        let schema = parse_config(DEFAULT_CONFIG, "nofetch.lua").unwrap();
+        let schema = parse_config(DEFAULT_CONFIG, "nofetch.lua", Path::new("")).unwrap();
         assert!(!schema.modules.is_empty());
     }
 
@@ -403,6 +482,7 @@ mod tests {
                 },
             }"#,
             "test.lua",
+            Path::new(""),
         )
         .unwrap();
 
@@ -457,7 +537,97 @@ mod tests {
 
     #[test]
     fn errors_name_the_config() {
-        let error = parse_config("return {\n  modules = {,}\n}", "mine.lua").unwrap_err();
+        let error =
+            parse_config("return {\n  modules = {,}\n}", "mine.lua", Path::new("")).unwrap_err();
         assert!(error.to_string().contains("mine.lua:2"), "{error}");
+    }
+
+    /// The info column `modules` draws, without colors or outer spaces.
+    fn drawn(modules: &str) -> (Vec<String>, Vec<String>) {
+        let chunk = format!("return {{ modules = {{ {modules} }} }}");
+        let schema = parse_config(&chunk, "test.lua", Path::new("")).unwrap();
+        let data = crate::sys::SysData {
+            gpu: "AMD Radeon".into(),
+            displays: vec!["one".into(), "two".into()],
+            ..Default::default()
+        };
+        let (lines, mut warnings) = schema.generate(&data);
+        warnings.splice(0..0, schema.warnings);
+        let lines = lines
+            .iter()
+            .flat_map(|l| clean_ascii(l))
+            .map(|l| l.trim().to_string())
+            .collect();
+        (lines, warnings)
+    }
+
+    #[test]
+    fn custom_rows_are_like_any_other() {
+        let (lines, warnings) = drawn(
+            r#"{ type = "custom", fill = "-", width = "label", value = "+{}+" },
+               { type = "gpu", format = "|{label:pad}|{1}" },
+               { type = "custom", label = "Song", format = "|{label:pad}|{1} by {2}",
+                 value = function() return "Title", "Artist" end },
+               { type = "custom", label = "Count", value = 42 },
+               { type = "custom", label = "Section", format = "== {label} ==" },
+               { type = "custom", value = "two\nlines" }"#,
+        );
+        assert_eq!(warnings, [""; 0]);
+        assert_eq!(
+            lines,
+            [
+                "+----+",
+                "|GPU |AMD Radeon",
+                "|Song|Title by Artist",
+                "Count:  42",
+                "== Section ==",
+                "two",
+                "lines",
+            ]
+        );
+    }
+
+    #[test]
+    fn format_functions_get_the_values_and_return_a_format() {
+        let (lines, warnings) = drawn(
+            r#"{ type = "gpu", format = function(v)
+                   return "{label:pad}|" .. v.label .. "|" .. v[1]:gsub("AMD ", "")
+                 end },
+               { type = "display", format = function(v) if v[1] ~= "one" then return v[1] end end }"#,
+        );
+        assert_eq!(warnings, [""; 0]);
+        assert_eq!(lines, ["GPU|GPU|Radeon", "Display:  two"]);
+    }
+
+    #[test]
+    fn rows_with_nothing_to_show_are_hidden() {
+        let (lines, warnings) = drawn(
+            r#"{ type = "custom", label = "A", value = function() return nil, "why" end },
+               { type = "custom", label = "B", value = nil },
+               { type = "custom", value = function() end },
+               { type = "gpu", format = function() end }"#,
+        );
+        assert_eq!((lines.len(), warnings.len()), (0, 0));
+    }
+
+    #[test]
+    fn broken_functions_cost_only_their_own_row() {
+        let (lines, warnings) = drawn(
+            r#"{ type = "custom", label = "A", value = function() error("boom") end },
+               { type = "gpu", format = function(v) return v.nope.x end },
+               { type = "gpu", format = function() return {} end },
+               { type = "gpu", value = "x", format = "{1}" }"#,
+        );
+        assert_eq!(lines, ["GPU:  AMD Radeon"]);
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        let all = warnings.join("\n");
+        for part in [
+            "value of module 1 (custom): runtime error: test.lua:1: boom",
+            "format of module 2 (gpu): runtime error: test.lua:2:",
+            "format of module 3 (gpu): expected text, got a table",
+            "module 4 (gpu) ignores 'value'",
+        ] {
+            assert!(all.contains(part), "{part}\n---\n{all}");
+        }
     }
 }

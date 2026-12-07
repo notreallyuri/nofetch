@@ -67,4 +67,6 @@ pub struct Schema {
     pub modules: Vec<Module>,
     /// Mistakes in the config that were worked around.
     pub warnings: Vec<String>,
+    /// The state that functions in `modules` belong to, and die with.
+    pub lua: mlua::Lua,
 }
