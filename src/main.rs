@@ -67,7 +67,7 @@ FILES:
 
 COLORS:
   $1 to $9 in an ASCII logo switch to that color of art.colors, as in fastfetch,
-  and $$ is a literal dollar. A logo without markers is colored in bands.
+  and $$ is a literal dollar. A logo without markers is drawn in the first color.
 
 ANIMATION:
   GIF art is handed to the terminal to animate wherever the protocol allows it,

@@ -84,10 +84,9 @@ static ANSI_REGEX: OnceLock<Regex> = OnceLock::new();
 ///
 /// fastfetch logos work unmodified: `$1` to `$9` switch to that color of the
 /// palette until the next marker, across line breaks, and `$$` is a literal
-/// dollar. Art without a marker is left as written, dollars included, and the
-/// palette is spread over it in horizontal bands.
+/// dollar. Art without a marker is left as written, dollars included, and drawn
+/// in the first color alone.
 pub fn colorize_ascii(raw_lines: Vec<String>, palette: &[FetchColor]) -> Vec<String> {
-    let total_lines = raw_lines.len();
     let Some(first) = palette.first() else {
         return raw_lines;
     };
@@ -102,12 +101,7 @@ pub fn colorize_ascii(raw_lines: Vec<String>, palette: &[FetchColor]) -> Vec<Str
 
     raw_lines
         .iter()
-        .enumerate()
-        .map(|(i, line)| {
-            palette[(i * palette.len()) / total_lines]
-                .apply(line)
-                .to_string()
-        })
+        .map(|line| first.apply(line).to_string())
         .collect()
 }
 
@@ -455,11 +449,11 @@ mod tests {
     }
 
     #[test]
-    fn unmarked_art_keeps_its_bands_and_dollars() {
+    fn unmarked_art_is_one_color_and_keeps_its_dollars() {
         let palette = [FetchColor::Blue, FetchColor::Cyan];
         assert_eq!(
             colorized(&["$$a$$", "$$1"], &palette),
-            ["<blue>$$a$$</>", "<cyan>$$1</>"]
+            ["<blue>$$a$$</>", "<blue>$$1</>"]
         );
     }
 

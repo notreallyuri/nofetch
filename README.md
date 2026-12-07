@@ -38,8 +38,8 @@ $1▜███▙       $2▜███▙  ▟███▛
 `$1` to `$9` switch to that entry of `art.colors`, or of the built-in palette for
 your OS, until the next marker. A palette shorter than the logo asks for repeats.
 `$$` is a literal dollar, but only in a logo that has markers: start one that has
-none with `$1`. A logo without markers gets the palette in horizontal
-bands, and `--color` paints either kind in one color.
+none with `$1`. A logo without markers is drawn in the first color, and `--color`
+paints either kind in the color you name.
 
 ## Configuration
 
