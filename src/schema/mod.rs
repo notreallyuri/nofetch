@@ -6,6 +6,7 @@ pub mod kind;
 pub mod module;
 
 use color::FetchColor;
+use colored::Color;
 
 #[derive(Debug)]
 pub struct Art {
@@ -26,38 +27,39 @@ impl Schema {
 
         let os = os_name.to_lowercase();
 
-        if os.contains("cachy") {
-            vec![FetchColor::Cyan, FetchColor::Green]
+        let colors: &[Color] = if os.contains("cachy") {
+            &[Color::Cyan, Color::Green]
         } else if os.contains("arch") || os.contains("artix") {
-            vec![FetchColor::Cyan, FetchColor::Blue]
+            &[Color::Cyan, Color::Blue]
         } else if os.contains("ubuntu") {
-            vec![FetchColor::Red, FetchColor::Yellow, FetchColor::White]
+            &[Color::Red, Color::Yellow, Color::White]
         } else if os.contains("debian") {
-            vec![FetchColor::Red, FetchColor::White]
+            &[Color::Red, Color::White]
         } else if os.contains("fedora") {
-            vec![FetchColor::Blue, FetchColor::White]
+            &[Color::Blue, Color::White]
         } else if os.contains("nixos") {
-            vec![FetchColor::Blue, FetchColor::Cyan]
+            &[Color::Blue, Color::Cyan]
         } else if os.contains("mint") {
-            vec![FetchColor::Green, FetchColor::White]
+            &[Color::Green, Color::White]
         } else if os.contains("void") {
-            vec![FetchColor::Green, FetchColor::Black]
+            &[Color::Green, Color::Black]
         } else if os.contains("gentoo") {
-            vec![FetchColor::Magenta, FetchColor::White]
+            &[Color::Magenta, Color::White]
         } else if os.contains("windows") {
-            vec![FetchColor::Blue, FetchColor::Cyan, FetchColor::White]
+            &[Color::Blue, Color::Cyan, Color::White]
         } else if os.contains("mac") || os.contains("darwin") {
-            vec![
-                FetchColor::Green,
-                FetchColor::Yellow,
-                FetchColor::Red,
-                FetchColor::Magenta,
-                FetchColor::Blue,
-                FetchColor::Cyan,
+            &[
+                Color::Green,
+                Color::Yellow,
+                Color::Red,
+                Color::Magenta,
+                Color::Blue,
+                Color::Cyan,
             ]
         } else {
-            vec![FetchColor::White]
-        }
+            &[Color::White]
+        };
+        colors.iter().copied().map(FetchColor::Color).collect()
     }
 }
 

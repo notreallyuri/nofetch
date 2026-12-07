@@ -18,7 +18,7 @@ With Nix, `nix develop` gives you a shell with everything needed to build.
 nofetch                  # ~/.config/nothings/nofetch.lua, logo guessed from the OS
 nofetch -c minimal       # ~/.config/nothings/minimal.lua
 nofetch -a kitty         # a logo from ~/.config/nothings/arts/
-nofetch -a arch -C blue  # ASCII logo in one color
+nofetch -a arch -C blue  # ASCII logo in one color, by name or hex (-C 7aa2f7)
 nofetch -A               # draw a GIF as a still
 ```
 
@@ -41,6 +41,9 @@ that suits your OS. One shorter than the logo asks for repeats.
 `$$` is a literal dollar, but only in a logo that has markers: start one that has
 none with `$1`. A logo without markers is drawn in the first color, and `--color`
 paints either kind in the color you name.
+
+When the logo and the info don't fit side by side, nofetch tries `<name>_small`, then
+puts the info below the logo, then leaves the logo out.
 
 ## Configuration
 
@@ -132,8 +135,12 @@ error hides it with a warning, and everything else still draws.
 fails, prints nothing or takes longer than `timeout` milliseconds, it returns `nil`
 and the reason. Commands run one after another, so each adds to the time nofetch takes.
 
-Colors: black, red, green, yellow, blue, magenta, cyan, white, gray. Anything else
-is ignored with a warning.
+### Colors
+
+black, red, green, yellow, blue, magenta, cyan, white, gray, a `bright_` version of
+each of the first eight, or hex as `#7aa2f7` or `#abc`. They work in `color`,
+`art.colors` and formats (`{label:#7aa2f7:pad}`). Hex becomes the nearest basic color
+on terminals without truecolor. Anything else is ignored with a warning.
 
 On Nix, packages are counted from each profile's closure. That is slow the first
 time after a rebuild, then cached in `~/.cache/nofetch`.

@@ -1,63 +1,81 @@
-use colored::Colorize;
+use colored::{Color, Colorize};
 
 #[derive(Debug, PartialEq, Clone)]
 pub enum FetchColor {
-    Black,
-    Red,
-    Green,
-    Yellow,
-    Blue,
-    Magenta,
-    Cyan,
-    White,
-    Gray,
-    /// A raw SGR code such as `38;5;202`, for logo palettes that reach past the
-    /// named colors. Configs can't spell these.
+    Color(Color),
+    /// A raw SGR code such as `38;5;202`, as logo palettes are stored.
     Code(&'static str),
 }
 
-impl FetchColor {
-    /// Every name `from_str_name` accepts. Kept beside it so `--help` can list
-    /// the palette without a second copy of the table drifting out of date.
-    pub const NAMES: [&'static str; 9] = [
-        "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white", "gray",
-    ];
+const NAMES: [(&str, Color); 17] = [
+    ("black", Color::Black),
+    ("red", Color::Red),
+    ("green", Color::Green),
+    ("yellow", Color::Yellow),
+    ("blue", Color::Blue),
+    ("magenta", Color::Magenta),
+    ("cyan", Color::Cyan),
+    ("white", Color::White),
+    ("gray", Color::BrightBlack),
+    ("bright_black", Color::BrightBlack),
+    ("bright_red", Color::BrightRed),
+    ("bright_green", Color::BrightGreen),
+    ("bright_yellow", Color::BrightYellow),
+    ("bright_blue", Color::BrightBlue),
+    ("bright_magenta", Color::BrightMagenta),
+    ("bright_cyan", Color::BrightCyan),
+    ("bright_white", Color::BrightWhite),
+];
 
-    pub fn from_str_name(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
-            "black" => Some(FetchColor::Black),
-            "red" => Some(FetchColor::Red),
-            "green" => Some(FetchColor::Green),
-            "yellow" => Some(FetchColor::Yellow),
-            "blue" => Some(FetchColor::Blue),
-            "magenta" => Some(FetchColor::Magenta),
-            "cyan" => Some(FetchColor::Cyan),
-            "white" => Some(FetchColor::White),
-            "gray" => Some(FetchColor::Gray),
-            _ => None,
+impl FetchColor {
+    /// A color by name, or by hex as `#7aa2f7` or `#abc`.
+    pub fn parse(s: &str) -> Option<Self> {
+        if let Some(hex) = s.strip_prefix('#') {
+            return parse_hex(hex);
         }
+        NAMES
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(s))
+            .map(|(_, color)| Self::Color(*color))
+    }
+
+    /// `parse` for the command line, where a shell may take an unquoted `#` for
+    /// the start of a comment: six hex digits do without it.
+    pub fn parse_arg(s: &str) -> Result<Self, String> {
+        Self::parse(s)
+            .or_else(|| parse_hex(s).filter(|_| s.len() == 6))
+            .ok_or_else(|| {
+                let names: Vec<&str> = NAMES.iter().map(|(name, _)| *name).collect();
+                format!("expected a hex color or one of: {}", names.join(", "))
+            })
     }
 
     pub fn apply(&self, text: &str) -> String {
-        let colored = match self {
-            FetchColor::Black => text.black(),
-            FetchColor::Red => text.red(),
-            FetchColor::Green => text.green(),
-            FetchColor::Yellow => text.yellow(),
-            FetchColor::Blue => text.blue(),
-            FetchColor::Magenta => text.magenta(),
-            FetchColor::Cyan => text.cyan(),
-            FetchColor::White => text.white(),
-            FetchColor::Gray => text.bright_black(),
+        match self {
+            // Hex falls back to the nearest of the 16 on terminals that don't
+            // advertise truecolor.
+            Self::Color(color) => text.color(*color).to_string(),
             // `colored` can't take a raw code, but it still decides whether
             // to color at all (pipes, NO_COLOR).
-            FetchColor::Code(code) if colored::control::SHOULD_COLORIZE.should_colorize() => {
-                return format!("\x1b[{code}m{text}\x1b[0m");
+            Self::Code(code) if colored::control::SHOULD_COLORIZE.should_colorize() => {
+                format!("\x1b[{code}m{text}\x1b[0m")
             }
-            FetchColor::Code(_) => return text.to_string(),
-        };
-        colored.to_string()
+            Self::Code(_) => text.to_string(),
+        }
     }
+}
+
+fn parse_hex(hex: &str) -> Option<FetchColor> {
+    let digits: Vec<u8> = hex
+        .chars()
+        .map(|c| c.to_digit(16).map(|d| d as u8))
+        .collect::<Option<_>>()?;
+    let (r, g, b) = match digits[..] {
+        [r, g, b] => (r * 17, g * 17, b * 17),
+        [r1, r0, g1, g0, b1, b0] => (r1 * 16 + r0, g1 * 16 + g0, b1 * 16 + b0),
+        _ => return None,
+    };
+    Some(FetchColor::Color(Color::TrueColor { r, g, b }))
 }
 
 const LOGO_COLORS: &str = include_str!("../../logo_colors.txt");
@@ -81,6 +99,23 @@ pub fn logo_palette(name: &str) -> Option<Vec<FetchColor>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colors_parse_by_name_and_hex() {
+        let rgb = |r, g, b| Some(FetchColor::Color(Color::TrueColor { r, g, b }));
+        assert_eq!(FetchColor::parse("#7aa2F7"), rgb(0x7a, 0xa2, 0xf7));
+        assert_eq!(FetchColor::parse("#f0a"), rgb(0xff, 0x00, 0xaa));
+        assert_eq!(
+            FetchColor::parse("Bright_Red"),
+            Some(FetchColor::Color(Color::BrightRed))
+        );
+        for bad in ["", "#", "#12", "#12345", "#ggg", "#ééé", "7aa2f7", "re"] {
+            assert_eq!(FetchColor::parse(bad), None, "{bad}");
+        }
+
+        assert_eq!(FetchColor::parse_arg("7aa2f7").ok(), rgb(0x7a, 0xa2, 0xf7));
+        assert!(FetchColor::parse_arg("bad").is_err());
+    }
 
     #[test]
     fn logos_have_their_own_palettes() {

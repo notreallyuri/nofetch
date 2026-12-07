@@ -1,5 +1,6 @@
 pub mod kitty;
 
+use std::io::IsTerminal;
 use std::path::Path;
 use viuer::{Config, print_from_file};
 
@@ -7,6 +8,8 @@ use viuer::{Config, print_from_file};
 const LOGO_COLS: u32 = 30;
 const LEFT_MARGIN: u32 = 2;
 const COLUMN_GAP: u32 = 4;
+/// The same gap, beside ASCII art.
+const ASCII_GAP: usize = 3;
 
 pub fn visible_width(text: &str) -> usize {
     let bytes = text.as_bytes();
@@ -29,9 +32,70 @@ pub fn visible_width(text: &str) -> usize {
     count
 }
 
-pub fn draw(logo: &[String], info_lines: &[String]) {
-    let logo_width = logo.iter().map(|s| visible_width(s)).max().unwrap_or(0);
+/// Columns and rows, or `None` when the output isn't going to a terminal.
+fn terminal_size() -> Option<(usize, usize)> {
+    if !std::io::stdout().is_terminal() {
+        return None;
+    }
+    crossterm::terminal::window_size()
+        .ok()
+        .map(|size| (usize::from(size.columns), usize::from(size.rows)))
+        .filter(|(columns, rows)| *columns > 0 && *rows > 0)
+}
 
+/// The width output will be wrapped at, if anything is going to wrap it.
+pub fn terminal_columns() -> Option<usize> {
+    terminal_size().map(|(columns, _)| columns)
+}
+
+pub fn width(lines: &[String]) -> usize {
+    lines.iter().map(|s| visible_width(s)).max().unwrap_or(0)
+}
+
+/// Where the info goes, from most to least preferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Layout {
+    Beside,
+    Below,
+    /// Not even the logo fits, and wrapped art is just noise.
+    InfoOnly,
+}
+
+impl Layout {
+    pub fn choose(logo_width: usize, info_lines: &[String], columns: Option<usize>) -> Self {
+        let left = LEFT_MARGIN as usize + logo_width;
+        let fits = |width| columns.is_none_or(|columns| width <= columns);
+
+        if fits(left + ASCII_GAP + width(info_lines)) {
+            Self::Beside
+        } else if fits(left) {
+            Self::Below
+        } else {
+            Self::InfoOnly
+        }
+    }
+}
+
+fn print_info(info_lines: &[String]) {
+    for line in info_lines {
+        println!("{line}");
+    }
+}
+
+pub fn draw(logo: &[String], info_lines: &[String], layout: Layout) {
+    match layout {
+        Layout::Beside => {}
+        Layout::Below => {
+            for line in logo {
+                println!("  {line}");
+            }
+            println!();
+            return print_info(info_lines);
+        }
+        Layout::InfoOnly => return print_info(info_lines),
+    }
+
+    let logo_width = width(logo);
     let max_lines = std::cmp::max(logo.len(), info_lines.len());
 
     for i in 0..max_lines {
@@ -49,7 +113,22 @@ pub fn draw(logo: &[String], info_lines: &[String]) {
 /// `animate` is the user's `--no-animation` flag, inverted. When it is off a
 /// GIF is drawn as its first frame and nothing loops: no frames are uploaded,
 /// and the raw file never reaches a terminal that would animate it on its own.
-pub fn draw_with_image(image_path: &Path, info_lines: &[String], animate: bool) {
+pub fn draw_with_image(
+    image_path: &Path,
+    info_lines: &[String],
+    animate: bool,
+    columns: Option<usize>,
+) {
+    // An image is followed by a wider gap than ASCII art. Count the difference
+    // as part of it.
+    let image_width = (LOGO_COLS + COLUMN_GAP) as usize - ASCII_GAP;
+    let (beside, below): (&[String], &[String]) =
+        match Layout::choose(image_width, info_lines, columns) {
+            Layout::Beside => (info_lines, &[]),
+            Layout::Below => (&[], info_lines),
+            Layout::InfoOnly => return print_info(info_lines),
+        };
+
     // An animated GIF wants whichever protocol lets the *terminal* do the
     // animating, because that is the only kind nofetch can walk away from.
     //
@@ -66,19 +145,45 @@ pub fn draw_with_image(image_path: &Path, info_lines: &[String], animate: bool) 
         .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
 
     if is_gif && animate && !kitty::detect().animation && viuer::is_iterm_supported() {
-        return draw_with_viuer(image_path, info_lines, animate);
+        return draw_with_viuer(image_path, beside, below, animate);
     }
 
     match kitty::place_beside(image_path, LOGO_COLS, LEFT_MARGIN, animate) {
         Ok(placement) => {
-            let lines = std::cmp::max(placement.rows as usize, info_lines.len());
-            compose(lines, info_lines);
-            // Blocks only where nothing else can animate. The info column is
-            // already on screen by now, so an interrupt loses nothing.
-            placement.animate(lines as u32);
+            let lines = std::cmp::max(placement.rows as usize, beside.len());
+            compose(lines, beside);
+            print_below(below);
+            // Blocks only where nothing else can animate. The info is already
+            // on screen by now, so an interrupt loses nothing.
+            //
+            // The cursor can't climb past the top of the screen, so once the
+            // image has scrolled off it, frames would land on the text instead.
+            // Leave the first one standing.
+            let height = lines + lines_below(below, columns);
+            if terminal_size().is_none_or(|(_, rows)| height < rows) {
+                placement.animate(height as u32);
+            }
         }
-        Err(_) => draw_with_viuer(image_path, info_lines, animate),
+        Err(_) => draw_with_viuer(image_path, beside, below, animate),
     }
+}
+
+/// The info under an image, set off by a blank line.
+fn print_below(info_lines: &[String]) {
+    if !info_lines.is_empty() {
+        println!();
+        print_info(info_lines);
+    }
+}
+
+/// How many rows `print_below` moved the cursor, counting the lines the
+/// terminal had to wrap. Playback hops back up over them on every frame.
+fn lines_below(info_lines: &[String], columns: Option<usize>) -> usize {
+    if info_lines.is_empty() {
+        return 0;
+    }
+    let rows = |line: &String| columns.map_or(1, |c| visible_width(line).div_ceil(c).max(1));
+    1 + info_lines.iter().map(rows).sum::<usize>()
 }
 
 /// Print `lines` rows of the info column beside an image that has already been
@@ -105,7 +210,7 @@ fn compose(lines: usize, info_lines: &[String]) {
 /// out, and then it must not be sent as a file: the iTerm2 protocol hands the
 /// raw bytes to the terminal, which animates them. Decoding to the first frame
 /// and printing that is what makes `--no-animation` hold on those terminals.
-fn draw_with_viuer(image_path: &Path, info_lines: &[String], animate: bool) {
+fn draw_with_viuer(image_path: &Path, info_lines: &[String], below: &[String], animate: bool) {
     let conf = Config {
         transparent: true,
         absolute_offset: false,
@@ -158,5 +263,34 @@ fn draw_with_viuer(image_path: &Path, info_lines: &[String], animate: bool) {
                 println!("  {}", line);
             }
         }
+    }
+
+    print_below(below);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_layout_follows_the_terminal() {
+        // 2 margin + 20 logo + 3 gap + 10 info
+        let info = ["x".repeat(10), "\x1b[31mred\x1b[0m".to_string()];
+        let choose = |columns| Layout::choose(20, &info, columns);
+
+        assert_eq!(choose(None), Layout::Beside);
+        assert_eq!(choose(Some(35)), Layout::Beside);
+        assert_eq!(choose(Some(34)), Layout::Below);
+        assert_eq!(choose(Some(22)), Layout::Below);
+        assert_eq!(choose(Some(21)), Layout::InfoOnly);
+        assert!(Layout::Beside < Layout::Below && Layout::Below < Layout::InfoOnly);
+    }
+
+    #[test]
+    fn wrapped_lines_count_towards_the_way_back_up() {
+        let info = ["x".repeat(25), String::new(), "x".repeat(10)];
+        assert_eq!(lines_below(&[], Some(10)), 0);
+        assert_eq!(lines_below(&info, None), 4);
+        assert_eq!(lines_below(&info, Some(10)), 1 + 3 + 1 + 1);
     }
 }

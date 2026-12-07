@@ -252,7 +252,7 @@ fn custom_values(m: &Table) -> Result<Option<Vec<String>>, String> {
 /// A color nofetch doesn't know is dropped with a warning: a typo should be
 /// visible, but it isn't worth refusing to draw over.
 fn parse_color(name: &str, place: &str, warnings: &mut Vec<String>) -> Option<FetchColor> {
-    let color = FetchColor::from_str_name(name);
+    let color = FetchColor::parse(name);
     if color.is_none() && !name.is_empty() {
         warnings.push(format!("unknown color '{name}' in {place}"));
     }
@@ -443,6 +443,12 @@ fn parse_stat_kind(s: &str) -> Option<StatKind> {
     }
 }
 
+/// The `_small` version of a logo, which fastfetch has for the common ones.
+pub fn small_variant(path: &Path) -> Option<PathBuf> {
+    let stem = path.file_stem()?.to_str()?;
+    get_art_path(&format!("{stem}_small")).filter(|p| !is_image(p))
+}
+
 pub fn get_art_path(art_name: &str) -> Option<PathBuf> {
     let ascii_dir = get_config_path().join("arts");
     let clean_name = art_name.trim();
@@ -463,6 +469,9 @@ pub fn get_art_path(art_name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BLUE: FetchColor = FetchColor::Color(colored::Color::Blue);
+    const CYAN: FetchColor = FetchColor::Color(colored::Color::Cyan);
 
     #[test]
     fn the_built_in_config_parses() {
@@ -487,7 +496,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(schema.modules.len(), 3);
-        assert_eq!(schema.art.unwrap().colors, Some(vec![FetchColor::Blue]));
+        assert_eq!(schema.art.unwrap().colors, Some(vec![BLUE]));
         assert_eq!(
             schema.warnings,
             [
@@ -514,7 +523,7 @@ mod tests {
 
     #[test]
     fn markers_color_within_and_across_lines() {
-        let palette = [FetchColor::Blue, FetchColor::Cyan];
+        let palette = [BLUE, CYAN];
         assert_eq!(
             colorized(&["a$2b$1c$2", "d", "$3e $$5 $x $"], &palette),
             [
@@ -528,7 +537,7 @@ mod tests {
 
     #[test]
     fn unmarked_art_is_one_color_and_keeps_its_dollars() {
-        let palette = [FetchColor::Blue, FetchColor::Cyan];
+        let palette = [BLUE, CYAN];
         assert_eq!(
             colorized(&["$$a$$", "$$1"], &palette),
             ["<blue>$$a$$</>", "<blue>$$1</>"]

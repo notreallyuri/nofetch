@@ -1,8 +1,10 @@
+use std::path::Path;
 use std::time::Instant;
 
 use clap::Parser;
 use colored::Colorize;
 use config::ConfigError;
+use render::Layout;
 use schema::color::FetchColor;
 
 pub mod config;
@@ -34,15 +36,10 @@ struct Args {
 
     /// Paint ASCII art in a single color, overriding the config
     ///
-    /// Only affects ASCII logos — image art carries its own colors.
-    #[arg(
-        short = 'C',
-        long,
-        value_name = "COLOR",
-        ignore_case = true,
-        value_parser = clap::builder::PossibleValuesParser::new(FetchColor::NAMES)
-    )]
-    color: Option<String>,
+    /// A name such as `blue` or `bright_blue`, or hex such as `7aa2f7`. Only
+    /// affects ASCII logos — image art carries its own colors.
+    #[arg(short = 'C', long, value_name = "COLOR", value_parser = FetchColor::parse_arg)]
+    color: Option<FetchColor>,
 
     /// Draw animated art as a single still frame
     ///
@@ -72,6 +69,10 @@ COLORS:
   and $$ is a literal dollar. A logo without markers is drawn in the first color.
   The palette is art.colors if set, else the logo's own for a fastfetch logo,
   else one that suits the OS.
+
+NARROW TERMINALS:
+  When the logo and the info don't fit side by side, nofetch looks for
+  arts/<name>_small, then draws the info below the logo, then drops the logo.
 
 ANIMATION:
   GIF art is handed to the terminal to animate wherever the protocol allows it,
@@ -151,31 +152,50 @@ fn main() {
 
     let art_path = config::get_art_path(&art_name);
 
+    let columns = render::terminal_columns();
+
     // By the file's name rather than the one asked for: `-a fedora.txt` is
     // still the Fedora logo.
-    let palette = match args.color.as_deref().and_then(FetchColor::from_str_name) {
-        Some(color) => vec![color],
+    let palette = |path: Option<&Path>| match &args.color {
+        Some(color) => vec![color.clone()],
         None => {
-            let logo = art_path.as_deref().and_then(|p| p.file_stem()?.to_str());
+            let logo = path.and_then(|p| p.file_stem()?.to_str());
             config.palette(logo.unwrap_or_default(), &data.os)
         }
+    };
+    let load = |path: &Path| {
+        let raw = config::load_ascii(path).unwrap_or_else(|e| {
+            eprintln!("  {} Art {}: {e}", "󰅙".red(), path.display());
+            std::process::exit(1);
+        });
+        config::colorize_ascii(raw, &palette(Some(path)))
     };
 
     match art_path {
         Some(path) if config::is_image(&path) => {
-            render::draw_with_image(&path, &info_lines, !args.no_animation);
+            render::draw_with_image(&path, &info_lines, !args.no_animation, columns);
         }
         Some(path) => {
-            let raw_logo = config::load_ascii(&path).unwrap_or_else(|e| {
-                eprintln!("  {} Art {}: {e}", "󰅙".red(), path.display());
-                std::process::exit(1);
-            });
-            render::draw(&config::colorize_ascii(raw_logo, &palette), &info_lines);
+            let mut logo = load(&path);
+            let mut layout = Layout::choose(render::width(&logo), &info_lines, columns);
+
+            // Only where it makes the difference: a small logo above the info
+            // is no better than the full one.
+            if layout != Layout::Beside
+                && let Some(small) = config::small_variant(&path).map(|p| load(&p))
+            {
+                let small_layout = Layout::choose(render::width(&small), &info_lines, columns);
+                if small_layout < layout {
+                    (logo, layout) = (small, small_layout);
+                }
+            }
+            render::draw(&logo, &info_lines, layout);
         }
         None if art_explicit => not_found("Art", &art_name, &config::available_arts()),
         None => {
-            let fallback = config::colorize_ascii(config::default_ascii(), &palette);
-            render::draw(&fallback, &info_lines);
+            let logo = config::colorize_ascii(config::default_ascii(), &palette(None));
+            let layout = Layout::choose(render::width(&logo), &info_lines, columns);
+            render::draw(&logo, &info_lines, layout);
         }
     }
 

@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 static TOKEN_REGEX: OnceLock<Regex> = OnceLock::new();
 
 fn token_regex() -> &'static Regex {
-    TOKEN_REGEX.get_or_init(|| Regex::new(r"\{(\w+)((?::\w+)*)\}").unwrap())
+    TOKEN_REGEX.get_or_init(|| Regex::new(r"\{(\w+)((?::#?\w+)*)\}").unwrap())
 }
 
 /// What can follow a token's name, as in `{label:blue:pad}`, in any order.
@@ -36,7 +36,7 @@ impl Spec {
                 "dynamic" | "auto" => Ok(Spec::Dynamic),
                 // Only labels line up across modules.
                 "pad" if token == "label" => Ok(Spec::Pad),
-                name => FetchColor::from_str_name(name)
+                name => FetchColor::parse(name)
                     .map(Spec::Color)
                     .or_else(|| name.parse().ok().map(Spec::Width))
                     .ok_or(spec),
@@ -367,6 +367,7 @@ mod tests {
         assert_eq!(plain("│ {label:blue:pad} │ {1}", "OS"), "│ OS      │ 42%");
         assert_eq!(plain("{label:pad:blue}|", "Display"), "Display|");
         assert_eq!(plain("{label:4}|{1:dynamic:5}|", "é"), "é   |42%  |");
+        assert_eq!(plain("{label:#7aa2f7:pad}|{1:#abc}", "OS"), "OS     |42%");
         // Too long is left alone rather than cut.
         assert_eq!(plain("{label:2}|", "Kernel"), "Kernel|");
         // Not tokens, so not touched.
@@ -377,5 +378,6 @@ mod tests {
     fn only_meaningful_specs_are_known() {
         assert!(unknown_specs("{label:blue:pad} {1:dynamic:5} {x:y}").is_empty());
         assert_eq!(unknown_specs("{label:gren:pad} {1:pad}"), ["gren", "pad"]);
+        assert_eq!(unknown_specs("{1:#7aa2f7:bright_red} {1:#12}"), ["#12"]);
     }
 }
