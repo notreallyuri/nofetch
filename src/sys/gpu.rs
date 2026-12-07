@@ -185,6 +185,19 @@ mod linux_gpu {
         Some("/usr/share/misc/pci.ids"),
     ];
 
+    /// libdrm's list of AMD marketing names, found the same way.
+    const AMDGPU_IDS: [Option<&str>; 2] = [
+        option_env!("NOFETCH_AMDGPU_IDS"),
+        Some("/usr/share/libdrm/amdgpu.ids"),
+    ];
+
+    fn read_first(paths: &[Option<&str>]) -> Option<String> {
+        paths
+            .iter()
+            .flatten()
+            .find_map(|p| std::fs::read_to_string(p).ok())
+    }
+
     pub fn get() -> (String, String) {
         let Some(device) = primary_card() else {
             return from_lspci(None).unwrap_or_else(|| ("Unknown GPU".into(), "Unknown".into()));
@@ -232,11 +245,10 @@ mod linux_gpu {
         let (vendor, id) = (vendor.to_ascii_lowercase(), id.to_ascii_lowercase());
         let slot = field("PCI_SLOT_NAME");
 
-        let found = PCI_IDS
-            .iter()
+        let found = (vendor == "1002")
+            .then(|| amd_name(device, &id))
             .flatten()
-            .find_map(|p| std::fs::read_to_string(p).ok())
-            .and_then(|ids| lookup(&ids, &vendor, &id).map(bracketed))
+            .or_else(|| lookup(&read_first(&PCI_IDS)?, &vendor, &id).map(bracketed))
             .or_else(|| from_lspci(Some(slot?)).map(|(name, _)| name));
 
         let Some(found) = found else {
@@ -245,6 +257,24 @@ mod linux_gpu {
         Some(match placement(device, &vendor, slot) {
             Some(tag) => format!("{found} [{tag}]"),
             None => found,
+        })
+    }
+
+    /// AMD ships several models under one PCI id, told apart by revision only.
+    /// pci.ids doesn't record revisions and lists them all in a single name.
+    fn amd_name(device: &Path, id: &str) -> Option<String> {
+        let revision = std::fs::read_to_string(device.join("revision")).ok()?;
+        let revision = u32::from_str_radix(revision.trim().trim_start_matches("0x"), 16).ok()?;
+        lookup_amd(&read_first(&AMDGPU_IDS)?, id, revision).map(str::to_string)
+    }
+
+    /// `7590,\tC0,\tAMD Radeon RX 9060 XT`
+    fn lookup_amd<'a>(ids: &'a str, device: &str, revision: u32) -> Option<&'a str> {
+        ids.lines().find_map(|line| {
+            let mut fields = line.splitn(3, ',').map(str::trim);
+            let matches = fields.next()?.eq_ignore_ascii_case(device)
+                && u32::from_str_radix(fields.next()?, 16) == Ok(revision);
+            matches.then(|| fields.next())?
         })
     }
 
@@ -331,6 +361,17 @@ mod linux_gpu {
             assert_eq!(bracketed(name), "Radeon RX 9060 XT");
             assert_eq!(lookup(IDS, "1002", "2000"), None);
             assert_eq!(lookup(IDS, "ffff", "7590"), None);
+        }
+
+        #[test]
+        fn amd_revisions_pick_the_model() {
+            let ids = "# device_id,\trevision_id,\tproduct_name\n\n1.0.0\n\
+                7590,\tC0,\tAMD Radeon RX 9060 XT\n7590,\tC7,\tAMD Radeon RX 9060\n\
+                15D8,\t0,\tZero\n";
+            assert_eq!(lookup_amd(ids, "7590", 0xc0), Some("AMD Radeon RX 9060 XT"));
+            assert_eq!(lookup_amd(ids, "7590", 0xc7), Some("AMD Radeon RX 9060"));
+            assert_eq!(lookup_amd(ids, "15d8", 0), Some("Zero"));
+            assert_eq!(lookup_amd(ids, "7590", 0xff), None);
         }
 
         #[test]
