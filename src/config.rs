@@ -15,6 +15,8 @@ use std::{
     sync::OnceLock,
 };
 
+/// The config `--config` falls back to, and the only one written on first run.
+pub const DEFAULT_NAME: &str = "nofetch";
 const DEFAULT_CONFIG: &str = include_str!("../default_nofetch.lua");
 const DEFAULT_ART: &str = include_str!("../default_art.txt");
 
@@ -38,37 +40,41 @@ pub fn get_config_path() -> PathBuf {
     }
 }
 
-pub fn list_available_configs(subfolder: &str) -> Vec<String> {
-    let base_path = get_config_path().join(subfolder);
-    let mut available = Vec::new();
-
-    let mut scan_dir = |path: std::path::PathBuf| {
-        if let Ok(entries) = fs::read_dir(path) {
-            for entry in entries.flatten() {
-                if let Ok(file_type) = entry.file_type()
-                    && file_type.is_file()
-                {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    let clean_name = name
-                        .strip_suffix(".txt")
-                        .or_else(|| name.strip_suffix(".json"))
-                        .or_else(|| name.strip_suffix(".lua"))
-                        .unwrap_or(&name)
-                        .to_string();
-                    available.push(clean_name);
-                }
-            }
-        }
+/// Names of the files in `dir` with the given extension. With none given,
+/// every file counts and only `.txt` is trimmed: art is named with its
+/// extension when it is an image, and without when it is text.
+fn list_names(dir: &Path, extension: Option<&str>) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
     };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        // Follows symlinks, which is all a Home Manager config consists of.
+        .filter(|p| p.is_file())
+        .filter_map(|p| {
+            let name = p.file_name()?.to_str()?;
+            match extension {
+                Some(ext) => name.strip_suffix(ext).map(str::to_string),
+                None => Some(name.strip_suffix(".txt").unwrap_or(name).to_string()),
+            }
+        })
+        .collect()
+}
 
-    scan_dir(base_path.clone());
-    if subfolder == "arts" {
-        scan_dir(base_path.join("logos"));
-    }
+pub fn available_configs() -> Vec<String> {
+    let mut names = list_names(&get_config_path(), Some(".lua"));
+    names.sort();
+    names
+}
 
-    available.sort();
-    available.dedup();
-    available
+pub fn available_arts() -> Vec<String> {
+    let dir = get_config_path().join("arts");
+    let mut names = list_names(&dir, None);
+    names.extend(list_names(&dir.join("logos"), None));
+    names.sort();
+    names.dedup();
+    names
 }
 
 static ANSI_REGEX: OnceLock<Regex> = OnceLock::new();
@@ -99,29 +105,8 @@ fn clean_ascii(content: &str) -> Vec<String> {
     cleaned.lines().map(|s| s.to_string()).collect()
 }
 
-pub fn load_ascii(art_name: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let config_dir = get_config_path();
-    let ascii_dir = config_dir.join("arts");
-    let clean_name = art_name.trim();
-    let lower_name = clean_name.to_lowercase();
-
-    let paths = [
-        ascii_dir.join(clean_name),
-        ascii_dir.join(format!("{}.txt", clean_name)),
-        ascii_dir.join("logos").join(&lower_name),
-        ascii_dir.join("logos").join(format!("{}.txt", lower_name)),
-    ];
-
-    for path in paths {
-        if let Ok(bytes) = std::fs::read(&path) {
-            let lines = clean_ascii(&String::from_utf8_lossy(&bytes));
-            if !lines.is_empty() {
-                return Ok(lines);
-            }
-        }
-    }
-
-    Err(format!("Art '{}' not found", clean_name).into())
+pub fn load_ascii(path: &Path) -> std::io::Result<Vec<String>> {
+    Ok(clean_ascii(&String::from_utf8_lossy(&fs::read(path)?)))
 }
 
 /// Built-in OS-neutral logo, used when art was auto-detected but no matching
@@ -137,43 +122,48 @@ pub fn is_image(path: &Path) -> bool {
     )
 }
 
-pub fn load_config(config_name: &str) -> Result<Schema, String> {
+pub enum ConfigError {
+    /// No config by that name. Only the default one is ever created.
+    NotFound,
+    /// It exists, or should, but could not be read, written or evaluated.
+    Invalid(String),
+}
+
+pub fn load_config(config_name: &str) -> Result<Schema, ConfigError> {
     let config_dir = get_config_path();
-    let candidates = [
-        config_dir.join(format!("{}.lua", config_name)),
-        config_dir.join("nofetch.lua"),
-    ];
+    let path = config_dir.join(format!("{config_name}.lua"));
 
-    let path = candidates.iter().find(|p| p.exists()).cloned();
-
-    let final_path = match path {
-        Some(p) => p,
-        None => {
-            let default_path = config_dir.join("nofetch.lua");
-
-            if let Err(e) = fs::create_dir_all(&config_dir) {
-                return Err(format!("Failed to create config directory: {}", e));
-            }
-
-            if let Err(e) = fs::write(&default_path, DEFAULT_CONFIG) {
-                return Err(format!("Failed to write default config: {}", e));
-            }
-
-            println!(
-                "  {} Created default config at {}",
-                "󰌵".blue(),
-                default_path.display()
-            );
-
-            default_path
+    if !path.exists() {
+        if config_name != DEFAULT_NAME {
+            return Err(ConfigError::NotFound);
         }
-    };
 
+        fs::create_dir_all(&config_dir)
+            .and_then(|()| fs::write(&path, DEFAULT_CONFIG))
+            .map_err(|e| {
+                ConfigError::Invalid(format!("could not create {}: {e}", path.display()))
+            })?;
+
+        println!(
+            "  {} Created default config at {}",
+            "󰌵".blue(),
+            path.display()
+        );
+    }
+
+    let chunk = fs::read_to_string(&path)
+        .map_err(|e| ConfigError::Invalid(format!("could not read {}: {e}", path.display())))?;
+
+    parse_config(&chunk, &format!("{config_name}.lua"))
+        .map_err(|e| ConfigError::Invalid(e.to_string()))
+}
+
+/// `name` is what Lua calls the chunk in its error messages.
+fn parse_config(chunk: &str, name: &str) -> Result<Schema, mlua::Error> {
     let lua = Lua::new();
-    let chunk = std::fs::read_to_string(final_path).map_err(|e| e.to_string())?;
-    let table: Table = lua.load(&chunk).eval().map_err(|e| e.to_string())?;
-
-    parse_schema_from_lua(table).map_err(|e| e.to_string())
+    // The `@` tells Lua this is a file name rather than source text.
+    let table: Table = lua.load(chunk).set_name(format!("@{name}")).eval()?;
+    parse_schema_from_lua(table)
 }
 
 fn parse_schema_from_lua(table: Table) -> Result<Schema, mlua::Error> {
@@ -301,16 +291,31 @@ pub fn get_art_path(art_name: &str) -> Option<PathBuf> {
     let clean_name = art_name.trim();
     let lower_name = clean_name.to_lowercase();
 
-    let paths = [
-        ascii_dir.join(clean_name),
-        ascii_dir.join(format!("{}.txt", clean_name)),
-        ascii_dir.join(format!("{}.png", clean_name)),
-        ascii_dir.join(format!("{}.jpg", clean_name)),
-        ascii_dir.join(format!("{}.gif", clean_name)),
-        ascii_dir.join("logos").join(&lower_name),
-        ascii_dir.join("logos").join(format!("{}.txt", lower_name)),
-        ascii_dir.join("logos").join(format!("{}.gif", lower_name)),
-    ];
+    // Bare first, so `kitty.gif` and extensionless ASCII files both work.
+    const EXTENSIONS: [&str; 7] = ["", ".txt", ".png", ".jpg", ".jpeg", ".webp", ".gif"];
 
-    paths.into_iter().find(|p| p.exists())
+    [
+        (ascii_dir.clone(), clean_name),
+        (ascii_dir.join("logos"), lower_name.as_str()),
+    ]
+    .iter()
+    .flat_map(|(dir, name)| EXTENSIONS.map(|ext| dir.join(format!("{name}{ext}"))))
+    .find(|p| p.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_config_parses() {
+        let schema = parse_config(DEFAULT_CONFIG, "nofetch.lua").unwrap();
+        assert!(!schema.modules.is_empty());
+    }
+
+    #[test]
+    fn errors_name_the_config() {
+        let error = parse_config("return {\n  modules = {,}\n}", "mine.lua").unwrap_err();
+        assert!(error.to_string().contains("mine.lua:2"), "{error}");
+    }
 }

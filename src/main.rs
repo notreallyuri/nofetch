@@ -2,6 +2,7 @@ use std::time::Instant;
 
 use clap::Parser;
 use colored::Colorize;
+use config::ConfigError;
 
 pub mod config;
 pub mod render;
@@ -19,13 +20,13 @@ struct Args {
     ///
     /// Resolved as `<config dir>/<NAME>.lua`. A missing config is an error,
     /// and nofetch lists the ones it did find.
-    #[arg(short, long, value_name = "NAME", default_value = "nofetch")]
+    #[arg(short, long, value_name = "NAME", default_value = config::DEFAULT_NAME)]
     config: String,
 
     /// Logo to draw, by name, or `auto` to guess from the OS
     ///
     /// Resolved under `<config dir>/arts/`: `.txt` draws as ASCII, `.png`,
-    /// `.jpg` and `.gif` draw as images. Overrides `art.name` in the config.
+    /// `.jpg`, `.webp` and `.gif` draw as images. Overrides `art.name` in the config.
     #[arg(short, long, value_name = "NAME", default_value = "auto")]
     art: String,
 
@@ -58,7 +59,7 @@ FILES:
   Config and art live in ~/.config/nothings, or %APPDATA%\\nothings on Windows:
     nofetch.lua          the config --config names, alongside any others
     arts/<name>.txt      ASCII logos, also read from arts/logos/
-    arts/<name>.gif      image logos: .png, .jpg and .gif draw as pixels
+    arts/<name>.gif      image logos: .png, .jpg, .webp and .gif
 
   With --art auto (the default) the logo is guessed from the OS, and a built-in
   one is drawn if nothing matches — so a fresh install still renders. A logo
@@ -82,13 +83,27 @@ ENVIRONMENT:
 ";
 
 fn main() {
+    // Rust ignores SIGPIPE, which turns `nofetch | head` into a panic. Exit
+    // quietly like any other command-line tool instead.
+    #[cfg(unix)]
+    // SAFETY: restores the default disposition before any threads exist.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+
     let start_time = Instant::now();
     let args = Args::parse();
 
-    let config = config::load_config(&args.config).unwrap_or_else(|e| {
-        eprintln!("  {} Schema error: {}", "󰅙".red(), e.dimmed());
-        fail_fast("Schema", &args.config, "schemas");
-    });
+    let config = match config::load_config(&args.config) {
+        Ok(config) => config,
+        Err(ConfigError::NotFound) => {
+            not_found("Config", &args.config, &config::available_configs())
+        }
+        Err(ConfigError::Invalid(e)) => {
+            eprintln!("  {} Config '{}': {e}", "󰅙".red(), args.config.bold());
+            std::process::exit(1);
+        }
+    };
 
     let data = sys::gather_info(&config.modules);
 
@@ -139,13 +154,14 @@ fn main() {
         Some(path) if config::is_image(&path) => {
             render::draw_with_image(&path, &info_lines, !args.no_animation);
         }
-        Some(_) => {
-            let raw_logo = config::load_ascii(&art_name).unwrap_or_else(|_| {
-                fail_fast("Art", &art_name, "arts");
+        Some(path) => {
+            let raw_logo = config::load_ascii(&path).unwrap_or_else(|e| {
+                eprintln!("  {} Art {}: {e}", "󰅙".red(), path.display());
+                std::process::exit(1);
             });
             render::draw(&config::colorize_ascii(raw_logo, &palette), &info_lines);
         }
-        None if art_explicit => fail_fast("Art", &art_name, "arts"),
+        None if art_explicit => not_found("Art", &art_name, &config::available_arts()),
         None => {
             let fallback = config::colorize_ascii(config::default_ascii(), &palette);
             render::draw(&fallback, &info_lines);
@@ -158,33 +174,21 @@ fn main() {
     }
 }
 
-fn fail_fast(kind: &str, name: &str, folder: &str) -> ! {
+fn not_found(kind: &str, name: &str, available: &[String]) -> ! {
     eprintln!("  {} {} '{}' not found.", "󰅙".red(), kind, name.bold());
 
-    let config_base = config::get_config_path();
-
-    if folder.is_empty() {
+    if available.is_empty() {
         eprintln!(
-            "  {} Expected config at {}/nofetch.lua",
+            "  {} Nothing to choose from in {}",
             "󰌵".blue(),
-            config_base.display()
+            config::get_config_path().display()
         );
     } else {
-        let available = config::list_available_configs(folder);
-        if !available.is_empty() {
-            eprintln!(
-                "  {} Available {}: {}",
-                "󰌵".blue(),
-                folder,
-                available.join(", ").cyan()
-            );
-        } else {
-            eprintln!(
-                "  {} No files found in {}",
-                "󰌵".blue(),
-                config_base.join(folder).display()
-            );
-        }
+        eprintln!(
+            "  {} Available: {}",
+            "󰌵".blue(),
+            available.join(", ").cyan()
+        );
     }
 
     std::process::exit(1);
