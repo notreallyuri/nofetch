@@ -13,6 +13,15 @@
         "aarch64-linux"
       ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
+
+      # Compiled in, to turn PCI ids into GPU names. amdgpu.ids is copied out
+      # so that one small file doesn't keep all of libdrm in the closure.
+      gpuNames = pkgs: {
+        NOFETCH_PCI_IDS = "${pkgs.hwdata}/share/hwdata/pci.ids";
+        NOFETCH_AMDGPU_IDS = "${pkgs.runCommand "amdgpu.ids" { } ''
+          cp ${pkgs.libdrm.out}/share/libdrm/amdgpu.ids $out
+        ''}";
+      };
     in
     {
       packages = forAllSystems (
@@ -35,8 +44,7 @@
               lockFile = ./Cargo.lock;
             };
 
-            # Compiled in, to turn PCI ids into GPU names.
-            env.NOFETCH_PCI_IDS = "${pkgs.hwdata}/share/hwdata/pci.ids";
+            env = gpuNames pkgs;
 
             meta = {
               description = "System fetch: Lua-configured modules drawn beside a terminal logo";
@@ -63,7 +71,7 @@
               rustfmt
               rust-analyzer
             ];
-            env.NOFETCH_PCI_IDS = "${pkgs.hwdata}/share/hwdata/pci.ids";
+            env = gpuNames pkgs;
           };
         }
       );
