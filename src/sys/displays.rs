@@ -1,3 +1,66 @@
+/// Laptop panels are wired over eDP, LVDS or DSI; anything else has a cable.
+fn describe(connector: &str, width: i64, height: i64, hz: f64) -> String {
+    let kind = if ["eDP", "LVDS", "DSI"]
+        .iter()
+        .any(|p| connector.starts_with(p))
+    {
+        "Built-in"
+    } else {
+        "External"
+    };
+    format!("{width}x{height} @ {}Hz [{kind}]", hz.round())
+}
+
+fn parse_size(s: &str) -> Option<(i64, i64)> {
+    let (w, h) = s.split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// Outputs start at column zero, with their modes indented beneath:
+/// `    2560x1440 px, 180.000000 Hz (preferred, current)`
+fn parse_wlr_randr(text: &str) -> Vec<String> {
+    let mut connector = "";
+    let mut displays = Vec::new();
+
+    for line in text.lines() {
+        if !line.starts_with(char::is_whitespace) {
+            connector = line.split_whitespace().next().unwrap_or("");
+        } else if line.contains("current")
+            && let Some((size, rest)) = line.trim().split_once(" px, ")
+            && let Some((w, h)) = parse_size(size)
+            && let Some(hz) = rest.split(" Hz").next().and_then(|s| s.parse().ok())
+        {
+            displays.push(describe(connector, w, h, hz));
+        }
+    }
+
+    displays
+}
+
+/// Same shape as wlr-randr, but the active rate is starred in a row of them:
+/// `   1920x1080     60.01*+  59.97`
+fn parse_xrandr(text: &str) -> Vec<String> {
+    let mut connector = "";
+    let mut displays = Vec::new();
+
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let first = words.next().unwrap_or("");
+
+        if !line.starts_with(char::is_whitespace) {
+            connector = first;
+        } else if let Some((w, h)) = parse_size(first)
+            && let Some(hz) = words
+                .find_map(|s| s.split_once('*'))
+                .and_then(|(rate, _)| rate.parse().ok())
+        {
+            displays.push(describe(connector, w, h, hz));
+        }
+    }
+
+    displays
+}
+
 pub fn detect_displays() -> Vec<String> {
     let mut displays = Vec::new();
 
@@ -11,8 +74,9 @@ pub fn detect_displays() -> Vec<String> {
             for mon in monitors {
                 let width = mon["width"].as_i64().unwrap_or(0);
                 let height = mon["height"].as_i64().unwrap_or(0);
-                let hz = mon["refreshRate"].as_f64().unwrap_or(0.0).round();
-                displays.push(format!("{}x{} @ {}Hz [External]", width, height, hz));
+                let hz = mon["refreshRate"].as_f64().unwrap_or(0.0);
+                let connector = mon["name"].as_str().unwrap_or("");
+                displays.push(describe(connector, width, height, hz));
             }
         }
 
@@ -27,9 +91,9 @@ pub fn detect_displays() -> Vec<String> {
                 if let Some(current_mode) = output["current_mode"].as_object() {
                     let width = current_mode["width"].as_i64().unwrap_or(0);
                     let height = current_mode["height"].as_i64().unwrap_or(0);
-                    let hz =
-                        (current_mode["refresh"].as_i64().unwrap_or(0) as f64 / 1000.0).round();
-                    displays.push(format!("{}x{} @ {}Hz [External]", width, height, hz));
+                    let hz = current_mode["refresh"].as_i64().unwrap_or(0) as f64 / 1000.0;
+                    let connector = output["name"].as_str().unwrap_or("");
+                    displays.push(describe(connector, width, height, hz));
                 }
             }
         }
@@ -38,35 +102,7 @@ pub fn detect_displays() -> Vec<String> {
             && let Ok(output) = std::process::Command::new("wlr-randr").output()
             && let Ok(text) = String::from_utf8(output.stdout)
         {
-            let mut current_width: Option<i32> = None;
-            let mut current_height: Option<i32> = None;
-            let mut current_hz: Option<i32> = None;
-
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if trimmed.contains("current") {
-                    if let Some(res_part) = trimmed.split("px").next()
-                        && let Some((w, h)) = res_part.trim().split_once('x')
-                    {
-                        current_width = w.trim().parse().ok();
-                        current_height = h.trim().parse().ok();
-                    }
-                    if let Some(hz_part) = trimmed.split("Hz").next()
-                        && let Some(hz_str) = hz_part.split(',').nth(1)
-                    {
-                        current_hz = hz_str.trim().parse::<f64>().ok().map(|f| f.round() as i32);
-                    }
-
-                    if let (Some(w), Some(h), Some(hz)) =
-                        (current_width, current_height, current_hz)
-                    {
-                        displays.push(format!("{}x{} @ {}Hz [External]", w, h, hz));
-                        current_width = None;
-                        current_height = None;
-                        current_hz = None;
-                    }
-                }
-            }
+            displays = parse_wlr_randr(&text);
         }
     }
 
@@ -75,29 +111,7 @@ pub fn detect_displays() -> Vec<String> {
         && let Ok(output) = std::process::Command::new("xrandr").output()
         && let Ok(text) = String::from_utf8(output.stdout)
     {
-        for line in text.lines() {
-            if line.contains(" connected") && line.contains("*") {
-                for part in line.split_whitespace() {
-                    if part.contains('x')
-                        && !part.contains("connected")
-                        && let Some((w, h_part)) = part.split_once('x')
-                    {
-                        let h: String = h_part.chars().take_while(|c| c.is_numeric()).collect();
-                        if let (Ok(width), Ok(height)) = (w.parse::<i32>(), h.parse::<i32>()) {
-                            let hz = line
-                                .split_whitespace()
-                                .find(|s| s.contains('*'))
-                                .and_then(|s| s.trim_end_matches('*').parse::<f64>().ok())
-                                .map(|f| f.round() as i32)
-                                .unwrap_or(60);
-
-                            displays.push(format!("{}x{} @ {}Hz [External]", width, height, hz));
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        displays = parse_xrandr(&text);
     }
 
     #[cfg(target_os = "macos")]
@@ -162,4 +176,50 @@ pub fn detect_displays() -> Vec<String> {
     }
 
     displays
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xrandr_reads_the_starred_mode_of_each_output() {
+        let text = "\
+Screen 0: minimum 320 x 200, current 4480 x 1440, maximum 16384 x 16384
+eDP-1 connected primary 1920x1080+0+0 (normal left inverted right) 344mm x 194mm
+   1920x1080     60.01*+  59.97
+   1680x1050     59.95
+HDMI-1 disconnected (normal left inverted right x axis y axis)
+DP-1 connected 2560x1440+1920+0 (normal left inverted right) 600mm x 340mm
+   2560x1440     59.95 +  179.88*
+";
+        assert_eq!(
+            parse_xrandr(text),
+            [
+                "1920x1080 @ 60Hz [Built-in]",
+                "2560x1440 @ 180Hz [External]"
+            ]
+        );
+    }
+
+    #[test]
+    fn wlr_randr_reads_the_current_mode() {
+        let text = "\
+DP-1 \"ASUSTek COMPUTER INC XG27ACS (DP-1)\"
+  Enabled: yes
+  Modes:
+    2560x1440 px, 59.951000 Hz (preferred)
+    2560x1440 px, 180.000000 Hz (current)
+eDP-1 \"Panel\"
+  Modes:
+    1920x1200 px, 59.999001 Hz (preferred, current)
+";
+        assert_eq!(
+            parse_wlr_randr(text),
+            [
+                "2560x1440 @ 180Hz [External]",
+                "1920x1200 @ 60Hz [Built-in]"
+            ]
+        );
+    }
 }
