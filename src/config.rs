@@ -80,24 +80,88 @@ pub fn available_arts() -> Vec<String> {
 
 static ANSI_REGEX: OnceLock<Regex> = OnceLock::new();
 
+/// Color a logo, by its own markers if it has any.
+///
+/// fastfetch logos work unmodified: `$1` to `$9` switch to that color of the
+/// palette until the next marker, across line breaks, and `$$` is a literal
+/// dollar. Art without a marker is left as written, dollars included, and the
+/// palette is spread over it in horizontal bands.
 pub fn colorize_ascii(raw_lines: Vec<String>, palette: &[FetchColor]) -> Vec<String> {
     let total_lines = raw_lines.len();
-    if total_lines == 0 {
+    let Some(first) = palette.first() else {
         return raw_lines;
+    };
+
+    if raw_lines.iter().any(|line| has_marker(line)) {
+        let mut color = first;
+        return raw_lines
+            .iter()
+            .map(|line| colorize_marked(line, palette, &mut color))
+            .collect();
     }
 
     raw_lines
-        .into_iter()
+        .iter()
         .enumerate()
         .map(|(i, line)| {
-            if !palette.is_empty() {
-                let color_index = (i * palette.len()) / total_lines;
-                palette[color_index].apply(&line).to_string()
-            } else {
-                line
-            }
+            palette[(i * palette.len()) / total_lines]
+                .apply(line)
+                .to_string()
         })
         .collect()
+}
+
+/// `$$1` is an escaped dollar before a one, so pairs are skipped whole.
+fn has_marker(line: &str) -> bool {
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '$' && matches!(chars.next(), Some('1'..='9')) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Logos number their markers for a palette of their own, often longer than
+/// ours, so the palette repeats: two colors alternate over `$1` to `$6`, and a
+/// single one paints the whole logo.
+fn colorize_marked<'a>(
+    line: &str,
+    palette: &'a [FetchColor],
+    color: &mut &'a FetchColor,
+) -> String {
+    let mut out = String::new();
+    let mut run = String::new();
+    let mut chars = line.chars().peekable();
+
+    let mut flush = |run: &mut String, color: &FetchColor| {
+        if !run.is_empty() {
+            out.push_str(&color.apply(run).to_string());
+            run.clear();
+        }
+    };
+
+    while let Some(c) = chars.next() {
+        if c != '$' {
+            run.push(c);
+            continue;
+        }
+        match chars.peek() {
+            Some(&digit @ '1'..='9') => {
+                chars.next();
+                flush(&mut run, color);
+                *color = &palette[(digit as usize - '1' as usize) % palette.len()];
+            }
+            Some('$') => {
+                chars.next();
+                run.push('$');
+            }
+            _ => run.push('$'),
+        }
+    }
+
+    flush(&mut run, color);
+    out
 }
 
 fn clean_ascii(content: &str) -> Vec<String> {
@@ -359,6 +423,43 @@ mod tests {
                 "unknown color 'gren' in the format of module 2 (cpu)",
                 "unknown color 'purple' in module 3 (custom)",
             ]
+        );
+    }
+
+    /// Colorize, then spell escapes out so the test doesn't depend on whether
+    /// `colored` thinks it is writing to a terminal.
+    fn colorized(lines: &[&str], palette: &[FetchColor]) -> Vec<String> {
+        colored::control::set_override(true);
+        colorize_ascii(lines.iter().map(|l| l.to_string()).collect(), palette)
+            .iter()
+            .map(|l| {
+                l.replace("\x1b[34m", "<blue>")
+                    .replace("\x1b[36m", "<cyan>")
+                    .replace("\x1b[0m", "</>")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn markers_color_within_and_across_lines() {
+        let palette = [FetchColor::Blue, FetchColor::Cyan];
+        assert_eq!(
+            colorized(&["a$2b$1c$2", "d", "$3e $$5 $x $"], &palette),
+            [
+                "<blue>a</><cyan>b</><blue>c</>",
+                "<cyan>d</>",
+                // $3 wraps around to the first color.
+                "<blue>e $5 $x $</>",
+            ]
+        );
+    }
+
+    #[test]
+    fn unmarked_art_keeps_its_bands_and_dollars() {
+        let palette = [FetchColor::Blue, FetchColor::Cyan];
+        assert_eq!(
+            colorized(&["$$a$$", "$$1"], &palette),
+            ["<blue>$$a$$</>", "<cyan>$$1</>"]
         );
     }
 
