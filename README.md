@@ -28,7 +28,7 @@ nofetch -A               # draw a GIF as a still
 
 ASCII logos go in `~/.config/nothings/arts/` and use fastfetch's color markers,
 so [its logo files](https://github.com/fastfetch-cli/fastfetch/tree/dev/src/logo/ascii)
-work as they are:
+work as they are, bar the few that use `$$` without a marker:
 
 ```
 $1▜███▙       $2▜███▙  ▟███▛
@@ -37,7 +37,8 @@ $1▜███▙       $2▜███▙  ▟███▛
 
 `$1` to `$9` switch to that entry of `art.colors`, or of the built-in palette for
 your OS, until the next marker. A palette shorter than the logo asks for repeats.
-`$$` is a literal dollar. A logo without markers gets the palette in horizontal
+`$$` is a literal dollar, but only in a logo that has markers: start one that has
+none with `$1`. A logo without markers gets the palette in horizontal
 bands, and `--color` paints either kind in one color.
 
 ## Configuration
