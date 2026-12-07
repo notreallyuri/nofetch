@@ -6,6 +6,8 @@ use super::{color::FetchColor, kind::StatKind};
 pub enum WidthMode {
     Full,
     Fit,
+    /// As wide as a `{label:pad}`, to close a box around the labels.
+    Label,
 }
 
 #[derive(Debug)]
@@ -18,6 +20,14 @@ pub struct StatModule {
     pub format: Option<String>,
     pub separator: Option<String>,
     pub thresholds: Option<[f64; 2]>,
+}
+
+impl StatModule {
+    pub fn display_label(&self) -> &str {
+        self.label
+            .as_deref()
+            .unwrap_or_else(|| self.kind.default_label())
+    }
 }
 
 #[derive(Debug)]

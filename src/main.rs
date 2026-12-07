@@ -3,6 +3,7 @@ use std::time::Instant;
 use clap::Parser;
 use colored::Colorize;
 use config::ConfigError;
+use schema::color::FetchColor;
 
 pub mod config;
 pub mod render;
@@ -38,7 +39,7 @@ struct Args {
         long,
         value_name = "COLOR",
         ignore_case = true,
-        value_parser = clap::builder::PossibleValuesParser::new(schema::color::FetchColor::NAMES)
+        value_parser = clap::builder::PossibleValuesParser::new(FetchColor::NAMES)
     )]
     color: Option<String>,
 
@@ -66,8 +67,10 @@ FILES:
   asked for by name has to exist.
 
 COLORS:
-  $1 to $9 in an ASCII logo switch to that color of art.colors, as in fastfetch,
+  $1 to $9 in an ASCII logo switch to that color of the palette, as in fastfetch,
   and $$ is a literal dollar. A logo without markers is drawn in the first color.
+  The palette is art.colors if set, else the logo's own for a fastfetch logo,
+  else one that suits the OS.
 
 ANIMATION:
   GIF art is handed to the terminal to animate wherever the protocol allows it,
@@ -145,24 +148,19 @@ fn main() {
 
     let info_lines = config.generate(&data);
 
-    let palette = if let Some(cli_color_str) = &args.color {
-        schema::color::FetchColor::from_str_name(cli_color_str)
-            .map(|c| vec![c])
-            .unwrap_or(vec![schema::color::FetchColor::White])
-    } else {
-        config.art.as_ref().map_or_else(
-            || {
-                schema::Art {
-                    name: None,
-                    colors: None,
-                }
-                .get_palette(&data.os)
-            },
-            |art_config| art_config.get_palette(&data.os),
-        )
+    let art_path = config::get_art_path(&art_name);
+
+    // By the file's name rather than the one asked for: `-a fedora.txt` is
+    // still the Fedora logo.
+    let palette = match args.color.as_deref().and_then(FetchColor::from_str_name) {
+        Some(color) => vec![color],
+        None => {
+            let logo = art_path.as_deref().and_then(|p| p.file_stem()?.to_str());
+            config.palette(logo.unwrap_or_default(), &data.os)
+        }
     };
 
-    match config::get_art_path(&art_name) {
+    match art_path {
         Some(path) if config::is_image(&path) => {
             render::draw_with_image(&path, &info_lines, !args.no_animation);
         }

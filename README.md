@@ -35,8 +35,9 @@ $1▜███▙       $2▜███▙  ▟███▛
  $1▜███▙       $2▜███▙▟███▛
 ```
 
-`$1` to `$9` switch to that entry of `art.colors`, or of the built-in palette for
-your OS, until the next marker. A palette shorter than the logo asks for repeats.
+`$1` to `$9` switch to that color of the palette until the next marker. The palette
+is `art.colors` if you set it, else the logo's own for a fastfetch logo, else one
+that suits your OS. One shorter than the logo asks for repeats.
 `$$` is a literal dollar, but only in a logo that has markers: start one that has
 none with `$1`. A logo without markers is drawn in the first color, and `--color`
 paints either kind in the color you name.
@@ -68,11 +69,34 @@ return {
 | `memory`, `disk` | `{1}` used, `{2}` total, `{3}` percent |
 | `kernel` `uptime` `os_age` `packages` `shell` `wm` `cpu` `gpu` `gpu_driver` | `{1}` |
 | `display` | `{1}`, one line per monitor |
-| `custom` | no `format`: `value` is literal text, or with `fill`, a separator whose `{}` is filled (`width = "full"` or `"fit"`) |
+| `custom` | no `format`: `value` is literal text, or with `fill`, a separator whose `{}` is filled (`width = "full"`, `"fit"` or `"label"`) |
 | `colors` | no `format`: `symbol` is `circle`, `square`, `small_square` or any string |
 
 In a `format`, `{label}` is the module's label, `{1:blue}` colors a value, and
 `{3:dynamic}` goes green, yellow or red by `thresholds` (default `{ 60, 80 }`).
+
+
+### Aligning labels
+
+`{label:pad}` pads a label to the widest one that asks for it, and a separator with
+`width = "label"` fills to the same width, so a box around the labels sizes itself.
+`{1:8}` pads anything to a fixed width. Both combine with a color. The config is
+ordinary Lua, so repeated rows can be a function:
+
+```lua
+local function row(type, label, color)
+	return { type = type, label = label, format = "│ {label:" .. color .. ":pad} │ {1}" }
+end
+
+return {
+	modules = {
+		{ type = "custom", fill = "─", width = "label", value = "   ┌─{}─┐" },
+		row("os", "OS", "blue"),
+		row("kernel", "Kernel", "red"),
+		{ type = "custom", fill = "─", width = "label", value = "   └─{}─┘" },
+	},
+}
+```
 
 Colors: black, red, green, yellow, blue, magenta, cyan, white, gray. Anything else
 is ignored with a warning.

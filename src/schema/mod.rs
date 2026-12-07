@@ -13,12 +13,15 @@ pub struct Art {
     pub colors: Option<Vec<FetchColor>>,
 }
 
-impl Art {
-    pub fn get_palette(&self, os_name: &str) -> Vec<FetchColor> {
-        if let Some(custom_colors) = &self.colors
-            && !custom_colors.is_empty()
-        {
-            return custom_colors.clone();
+impl Schema {
+    /// The colors to draw `logo` in: the config's if it names any, else the
+    /// logo's own, else ones that suit the OS.
+    pub fn palette(&self, logo: &str, os_name: &str) -> Vec<FetchColor> {
+        if let Some(colors) = self.art.as_ref().and_then(|art| art.colors.as_ref()) {
+            return colors.clone();
+        }
+        if let Some(colors) = color::logo_palette(logo) {
+            return colors;
         }
 
         let os = os_name.to_lowercase();

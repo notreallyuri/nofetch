@@ -1,7 +1,7 @@
 use crate::schema::{
     Art, Schema,
     color::FetchColor,
-    generate::unknown_colors,
+    generate::unknown_specs,
     kind::StatKind,
     module::{
         ColorSymbol, ColorsModule, Module, SeparatorModule, StatModule, TextModule, WidthMode,
@@ -99,10 +99,7 @@ pub fn colorize_ascii(raw_lines: Vec<String>, palette: &[FetchColor]) -> Vec<Str
             .collect();
     }
 
-    raw_lines
-        .iter()
-        .map(|line| first.apply(line).to_string())
-        .collect()
+    raw_lines.iter().map(|line| first.apply(line)).collect()
 }
 
 /// `$$1` is an escaped dollar before a one, so pairs are skipped whole.
@@ -130,7 +127,7 @@ fn colorize_marked<'a>(
 
     let mut flush = |run: &mut String, color: &FetchColor| {
         if !run.is_empty() {
-            out.push_str(&color.apply(run).to_string());
+            out.push_str(&color.apply(run));
             run.clear();
         }
     };
@@ -295,6 +292,7 @@ fn parse_schema_from_lua(table: Table) -> Result<Schema, mlua::Error> {
                             .ok()
                             .map(|s| match s.as_str() {
                                 "fit" => WidthMode::Fit,
+                                "label" => WidthMode::Label,
                                 _ => WidthMode::Full,
                             })
                             .unwrap_or(WidthMode::Full),
@@ -310,8 +308,8 @@ fn parse_schema_from_lua(table: Table) -> Result<Schema, mlua::Error> {
 
             _ => {
                 let format = m.get::<String>("format").ok().filter(|s| !s.is_empty());
-                for name in format.iter().flat_map(|f| unknown_colors(f)) {
-                    warnings.push(format!("unknown color '{name}' in the format of {place}"));
+                for name in format.iter().flat_map(|f| unknown_specs(f)) {
+                    warnings.push(format!("unknown '{name}' in the format of {place}"));
                 }
 
                 Module::Stat(StatModule {
@@ -414,7 +412,7 @@ mod tests {
             schema.warnings,
             [
                 "unknown color 'cyna' in art.colors",
-                "unknown color 'gren' in the format of module 2 (cpu)",
+                "unknown 'gren' in the format of module 2 (cpu)",
                 "unknown color 'purple' in module 3 (custom)",
             ]
         );

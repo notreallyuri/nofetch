@@ -13,29 +13,30 @@ return {
 		-- The title module shows user@hostname
 		{ type = "title", icon = "", format = "{1} @ {2}" },
 
-		-- Top border
-		{ type = "custom", value = "   ┌─────────┐" },
+		-- A box around the labels. `pad` below pads each label to the widest one, and
+		-- width = "label" makes the borders match, so it all resizes by itself.
+		{ type = "custom", fill = "─", width = "label", value = "   ┌─{}─┐" },
 
 		-- System Information
-		{ type = "os", label = "OS", separator = "", format = "│ {label:blue}      │ {1}" },
-		{ type = "kernel", label = "Kernel", separator = "", format = "│ {label:cyan}  │ {1}" },
-		{ type = "uptime", label = "Uptime", separator = "", format = "│ {label:cyan}  │ {1}" },
-		{ type = "packages", label = "Packs", separator = "", format = "│ {label:cyan}   │ {1}" },
-		{ type = "shell", label = "Shell", separator = "", format = "│ {label:cyan}   │ {1}" },
-		{ type = "wm", label = "WM", separator = "", format = "│ {label:cyan}      │ {1}" },
+		{ type = "os", label = "OS", separator = "", format = "│ {label:blue:pad} │ {1}" },
+		{ type = "kernel", label = "Kernel", separator = "", format = "│ {label:cyan:pad} │ {1}" },
+		{ type = "uptime", label = "Uptime", separator = "", format = "│ {label:cyan:pad} │ {1}" },
+		{ type = "packages", label = "Packs", separator = "", format = "│ {label:cyan:pad} │ {1}" },
+		{ type = "shell", label = "Shell", separator = "", format = "│ {label:cyan:pad} │ {1}" },
+		{ type = "wm", label = "WM", separator = "", format = "│ {label:cyan:pad} │ {1}" },
 
 		-- Hardware Information
-		{ type = "display", label = "Disp", separator = "", format = "│ {label:green}    │ {1}" },
-		{ type = "cpu", label = "CPU", separator = "", format = "│ {label:red}     │ {1}" },
-		{ type = "gpu", label = "GPU", separator = "", format = "│ {label:red}     │ {1}" },
-		{ type = "gpu_driver", label = "Driver", separator = "", format = "│ {label:red}  │ {1}" },
+		{ type = "display", label = "Disp", separator = "", format = "│ {label:green:pad} │ {1}" },
+		{ type = "cpu", label = "CPU", separator = "", format = "│ {label:red:pad} │ {1}" },
+		{ type = "gpu", label = "GPU", separator = "", format = "│ {label:red:pad} │ {1}" },
+		{ type = "gpu_driver", label = "Driver", separator = "", format = "│ {label:red:pad} │ {1}" },
 
 		-- Usage Information (with dynamic colors based on thresholds)
 		{
 			type = "memory",
 			label = "Mem",
 			separator = "",
-			format = "│ {label:magenta}     │ {1} / {2} ({3:dynamic})",
+			format = "│ {label:magenta:pad} │ {1} / {2} ({3:dynamic})",
 			thresholds = { 60, 80 }, -- Turns yellow at 60%, red at 80%
 		},
 
@@ -44,7 +45,7 @@ return {
 			type = "disk",
 			label = "Disk",
 			separator = "",
-			format = "│ {label:magenta}    │ {1} / {2} ({3:dynamic})",
+			format = "│ {label:magenta:pad} │ {1} / {2} ({3:dynamic})",
 			thresholds = { 70, 90 },
 			-- For Windows, use a path like "C:\\" or "Z:\\"
 			path = "/", -- Default Linux root
@@ -55,15 +56,15 @@ return {
 		--     type = "disk",
 		--     label = "Home",
 		--     separator = "",
-		--     format = "│ {label:magenta}    │ {1} / {2} ({3:dynamic})",
+		--     format = "│ {label:magenta:pad} │ {1} / {2} ({3:dynamic})",
 		--     thresholds = { 70, 90 },
 		--     path = "/home",
 		-- },
 
-		{ type = "os_age", label = "Age", separator = "", format = "│ {label:gray}     │ {1}" },
+		{ type = "os_age", label = "Age", separator = "", format = "│ {label:gray:pad} │ {1}" },
 
 		-- Bottom border
-		{ type = "custom", value = "   └─────────┘" },
+		{ type = "custom", fill = "─", width = "label", value = "   └─{}─┘" },
 
 		-- Blank line spacer
 		{ type = "custom", value = "" },
